@@ -1,162 +1,235 @@
-````markdown
-<div align="center">
 
 # FORMA
 
-### Think beyond floor plans. Design with intelligence.
+### Architecture, reimagined through intelligence.
 
-**An AI-powered architectural planning and design platform that turns land dimensions, human requirements, and design intent into intelligent architectural possibilities.**
+**From an empty plot to a thoughtfully designed space.**
 
-[Overview](#-overview) ·
-[Features](#-core-capabilities) ·
-[Architecture](#-system-architecture) ·
-[Getting Started](#-getting-started) ·
-[Roadmap](#-roadmap)
+FORMA is an AI-powered architectural planning platform built to rethink how people design homes and buildings. It combines architectural reasoning, constraint-based spatial generation, intelligent consultation, interactive CAD, and 3D visualization into one unified design environment.
+
+<p align="center">
+  <strong>UNDERSTAND THE SPACE. EXPLORE THE POSSIBILITIES. DESIGN BETTER.</strong>
+</p>
 
 ---
 
-</div>
+## The Problem
 
-## 🏛️ Overview
+Designing a building is not simply about fitting rooms inside a plot.
 
-Designing a home is more than arranging rooms inside a rectangle.
+Every architectural decision creates another constraint. A room's dimensions affect circulation. Circulation affects accessibility. Staircases influence floor layouts. Windows affect daylight, ventilation, and privacy.
 
-It involves understanding the land, interpreting the requirements of the people who will live in it, balancing spatial relationships, ensuring accessibility, considering natural light and ventilation, and making hundreds of interconnected architectural decisions.
+Traditional design workflows often require users to understand these relationships before they can even begin exploring a design.
 
-**FORMA aims to bring these decisions into one intelligent design environment.**
+**FORMA aims to change that.**
 
-FORMA is an AI-powered architectural planning platform that combines constraint-based layout generation, architectural reasoning, interactive 2D CAD editing, 3D visualization, and design validation.
+Instead of starting with walls and dimensions, it starts with the people, the land, and the way the space needs to work.
 
-Instead of producing a generic floor plan, FORMA works towards understanding the plot and the user's requirements before generating and evaluating possible designs.
+## What FORMA Does
 
-The goal is simple:
+### 01 — Understand
 
-> Make architectural planning more intelligent, interactive, and accessible.
+An intelligent consultation experience that translates human requirements into a structured architectural brief.
 
-## ✨ Core Capabilities
+- Plot dimensions, orientation, and setbacks.
+- Building type, floors, and usage.
+- Room requirements and spatial preferences.
+- Parking, stairs, utilities, and optional spaces.
+- Commercial, residential, mixed-use, and rental configurations.
 
-### 1. Intelligent Architectural Consultation
+### 02 — Generate
 
-A progressive consultation workflow that gathers information before design generation.
+A constraint-based architectural engine that explores different ways to organize a building.
 
-- Plot dimensions and orientation.
-- Road-facing direction and setbacks.
-- Building configuration and number of floors.
-- Residential, commercial, mixed-use, and rental requirements.
-- Room requirements and size preferences.
-- Parking, staircase, utility, balcony, and other optional spaces.
-- Budget and architectural preferences.
+- Plot-aware spatial planning.
+- Multiple architectural typologies.
+- Narrow-plot and irregular-plot strategies.
+- Room adjacency and accessibility.
+- Room proportion and dimensional constraints.
+- Alternative generation and comparative evaluation.
 
-The consultation adapts its questions based on the building requirements instead of forcing every user through the same questionnaire.
+### 03 — Evaluate
 
-### 2. Constraint-Based Floor Plan Generation
+A design is only useful when its spaces work together.
 
-FORMA uses an architectural layout engine to explore different spatial arrangements.
+FORMA evaluates generated layouts through multiple dimensions:
 
-- Multiple layout strategies and architectural typologies.
-- Plot-aware room placement.
-- Narrow-plot planning strategies.
-- Residential and commercial configurations.
-- Mixed-use and multi-unit rental layouts.
-- Room adjacency and accessibility constraints.
-- Spatial proportion and dimensional validation.
-- Alternative generation and comparative scoring.
-
-The objective is to generate layouts that are not only geometrically valid, but also functionally meaningful.
-
-### 3. Architectural Validation & Design Intelligence
-
-A layout should be evaluated beyond whether its rooms fit inside the plot.
-
-FORMA incorporates checks for:
-
+- Spatial geometry and room proportions.
 - Room accessibility and circulation.
-- Room proportions and usable dimensions.
+- Functional relationships between spaces.
 - Door and window placement.
-- Opening overlaps and geometric conflicts.
+- Opening conflicts and geometric validation.
 - Staircase connectivity and alignment.
-- Commercial and residential access separation.
-- Exterior exposure and ventilation opportunities.
-- Architectural quality and functional warnings.
+- Architectural quality indicators.
 
-Validation distinguishes geometric problems, functional concerns, and architectural quality issues.
+### 04 — Visualize & Refine
 
-### 4. Interactive 2D CAD Studio
+Turn generated layouts into interactive architectural representations.
 
-A design workspace for interacting with generated floor plans.
-
-- Room selection and spatial editing.
-- Dragging and resizing.
+- Interactive 2D floor-plan editing.
+- Room selection, movement, and resizing.
 - Live dimensions and room areas.
-- Doors, windows, and openings.
-- Grid-based positioning and snapping.
-- Design validation during editing.
+- Door, window, and opening representation.
+- Multi-floor 3D visualization.
+- Architectural geometry and facade representation.
 
-### 5. Real-Time 3D Visualization
+### 05 — Quantify & Export
 
-Explore the generated building in a three-dimensional environment.
-
-- 3D architectural visualization.
-- Multi-floor representation.
-- Spatial and structural geometry.
-- Doors, windows, and openings.
-- Material and facade visualization.
-
-### 6. AI-Assisted Design
-
-FORMA is designed to support natural-language interaction with architectural models.
-
-The long-term direction is to let users communicate design changes in ordinary language while keeping the underlying architectural model consistent.
-
-### 7. Cost Estimation & Export
-
-The platform also builds on a shared architectural model to support:
+Connect architectural geometry to downstream design information.
 
 - Bill of Quantities (BOQ).
 - Material and quantity estimation.
 - Building rule checks.
-- CAD export through DXF.
-- Structured design data.
+- DXF export.
 
-## 🧠 System Architecture
+---
 
-FORMA follows a shared-model approach.
+## The Engineering Behind FORMA
 
-The central `HouseModel` acts as the single source of truth for the architectural design. Different subsystems derive their representations and calculations from this model.
+At the heart of FORMA is a constraint-driven architectural planning engine.
+
+Rather than treating a floor plan as a collection of independent rectangles, the system considers the relationships between spaces, their dimensions, their accessibility, and the overall building configuration.
+
+### Architectural Intelligence
+
+| Engineering Layer | Responsibility |
+|---|---|
+| Typology Engine | Selects suitable spatial planning strategies |
+| Layout Generator | Creates plot-aware room arrangements |
+| Spatial Validator | Evaluates geometry and dimensional constraints |
+| Portal Graph | Evaluates accessibility and circulation |
+| Opening Validator | Checks doors, windows, and opening geometry |
+| Staircase Validator | Evaluates stair connectivity and alignment |
+| Scoring Engine | Compares candidates across quality metrics |
+
+### A Unified Architectural Model
+
+FORMA uses a canonical `HouseModel` as the central source of truth.
 
 ```text
-                 USER REQUIREMENTS
-                        |
-                        v
-              ARCHITECTURAL CONSULTATION
-                        |
-                        v
-               LAYOUT GENERATION ENGINE
-                        |
-                        v
-                 CANDIDATE EVALUATION
-                        |
-                        v
-                  HouseModel
-               (Single Source of Truth)
-                        |
-          +-------------+-------------+
-          |             |             |
-          v             v             v
-       2D CAD          3D VIEW       VALIDATION
-       EDITOR          ENGINE        ENGINE
-          |             |             |
-          +-------------+-------------+
-                        |
-             +----------+----------+
-             |          |          |
-             v          v          v
-            BOQ        RULES      EXPORT
-             |          |          |
-             +----------+----------+
-                        |
-                        v
-              ARCHITECTURAL OUTPUT
+                 HUMAN REQUIREMENTS
+                         |
+                         v
+               INTELLIGENT CONSULTATION
+                         |
+                         v
+                ARCHITECTURAL BRIEF
+                         |
+                         v
+                TYPOLOGY SELECTION
+                         |
+                         v
+                 LAYOUT GENERATION
+                         |
+                         v
+                CANDIDATE EVALUATION
+                         |
+                         v
+                    HouseModel
+                         |
+             +-----------+-----------+
+             |           |           |
+             v           v           v
+          2D CAD       3D VIEW    VALIDATION
+             |           |           |
+             +-----------+-----------+
+                         |
+              +----------+----------+
+              |          |          |
+              v          v          v
+             BOQ       RULES      DXF
+              |          |          |
+              +----------+----------+
+                         |
+                         v
+                DESIGN INFORMATION
+```
 
-how do i put in github?
-````
+This architecture is intended to keep geometry, visualization, validation, and downstream calculations consistent as the design evolves.
+
+---
+
+## Technology
+
+| Technology | Role |
+|---|---|
+| TypeScript | Core application and engineering logic |
+| React | User interface |
+| Vite | Build and development tooling |
+| Zustand | State management |
+| Three.js / React Three Fiber | 3D visualization |
+| SVG | 2D rendering |
+| Node.js | Runtime and testing |
+
+---
+
+## Run Locally
+
+### Requirements
+
+- Node.js
+- npm
+- Git
+
+### Setup
+
+```bash
+git clone https://github.com/Sunflower123i/forma.git
+cd forma
+npm install
+npm run dev
+```
+
+### Development Checks
+
+Run the automated test suite:
+
+```bash
+npm test
+```
+
+Create a production build:
+
+```bash
+npm run build
+```
+
+---
+
+## Development Roadmap
+
+FORMA is an evolving engineering project. The focus is on improving the depth and reliability of architectural reasoning.
+
+- [ ] More sophisticated spatial optimization.
+- [ ] Improved circulation and accessibility reasoning.
+- [ ] Advanced opening and staircase validation.
+- [ ] More powerful interactive CAD workflows.
+- [ ] Detailed architectural 3D modelling.
+- [ ] Daylight and natural ventilation analysis.
+- [ ] Natural-language architectural modifications.
+- [ ] Advanced material and cost intelligence.
+- [ ] Project persistence and design versioning.
+
+---
+
+## Design Philosophy
+
+**A floor plan should be more than geometrically correct. It should make sense to the people who will live and work inside it.**
+
+FORMA is being developed around that principle.
+
+The objective is not simply to automate drawing. It is to build a system that understands spatial relationships, explores design alternatives, evaluates trade-offs, and helps people make more informed architectural decisions.
+
+---
+
+## Disclaimer
+
+FORMA is an architectural planning and design-assistance project. Generated layouts and validation results are not substitutes for professional architectural, structural, or regulatory review.
+
+All designs must be reviewed by qualified professionals and checked against applicable local building regulations before construction.
+
+---
+
+### FORMA
+
+**From spatial constraints to intelligent possibilities.**
