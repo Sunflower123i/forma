@@ -10,6 +10,7 @@ import {
 } from '../plot';
 import type { RoomType } from '../../types/house';
 import type { FloorProgram, GeneratorConfig, LayoutConflict, LayoutProgram, PlannedRoom, RoomSpec } from './types';
+import { resolveTypology } from './typology';
 
 function makeSpec(
   type: RoomType,
@@ -62,7 +63,23 @@ export const ROOM_SPECS: Record<RoomType, RoomSpec> = {
   courtyard: makeSpec('courtyard', 7, 9, 2.2, 'outdoor', false, true, true, ['dining', 'living', 'kitchen'], []),
   pooja: makeSpec('pooja', 5, 5, 1.8, 'semi_private', false, true, false, ['living', 'dining'], ['bathroom', 'garage']),
   walk_in: makeSpec('walk_in', 6, 6, 2.2, 'private', false, false, false, ['master_bedroom'], []),
+  shop: makeSpec('shop', 12, 16, 2.6, 'public', true, true, true, [], ['master_bedroom', 'bedroom', 'kitchen']),
 };
+
+export function isCommercialConfig(cfg: GeneratorConfig): boolean {
+  return (
+    cfg.buildingType === 'commercial' ||
+    cfg.buildingType === 'commercial_residential' ||
+    cfg.buildingType === 'mixed_use' ||
+    cfg.typology === 'commercial' ||
+    cfg.typology === 'commercial_residential' ||
+    cfg.typology === 'mixed_use'
+  );
+}
+
+export function isPureCommercialConfig(cfg: GeneratorConfig): boolean {
+  return cfg.buildingType === 'commercial' || cfg.typology === 'commercial';
+}
 
 /**
  * Resolves the effective requested bathroom count, keeping defaults proportional to BHK & floors.
@@ -80,6 +97,16 @@ export function resolveBathroomCount(cfg: GeneratorConfig): number {
  * Bedrooms are NEVER silently replaced by optional rooms (e.g. theatre).
  */
 export function buildLayoutProgram(cfg: GeneratorConfig): LayoutProgram {
+  const typology = resolveTypology(cfg);
+  if (typology === 'commercial') {
+    return buildPureCommercialProgram(cfg);
+  }
+  if (typology === 'commercial_residential' || typology === 'mixed_use') {
+    return buildCommercialProgram(cfg);
+  }
+  if (typology === 'rental_multi_unit' && (cfg.rentalUnitsPerFloor ?? 1) >= 2) {
+    return buildRentalMultiUnitProgram(cfg);
+  }
   const floors: FloorProgram[] = [];
   const totalBedrooms = cfg.bhk;
   const totalBathrooms = resolveBathroomCount(cfg);
@@ -282,6 +309,224 @@ export function buildLayoutProgram(cfg: GeneratorConfig): LayoutProgram {
 }
 
 /**
+ * Pure commercial building program: retail shops, customer lobby/corridor, service WC,
+ * optional back office/storage, parking, and staircase (when multi-floor). No residential rooms.
+ */
+function buildPureCommercialProgram(cfg: GeneratorConfig): LayoutProgram {
+  const shopCount = Math.max(1, Math.min(6, Math.round(cfg.shopCount ?? 2)));
+  const requiresShutters = cfg.hasShutters !== false;
+  const floors: FloorProgram[] = [];
+
+  for (let l = 0; l < cfg.floors; l++) {
+    const rooms: PlannedRoom[] = [];
+    if (l === 0) {
+      for (let i = 1; i <= shopCount; i++) {
+        rooms.push({ key: `g-shop-${i}`, name: `Shop ${i}`, type: 'shop', required: true });
+      }
+      rooms.push({ key: 'g-lobby', name: 'Commercial Lobby', type: 'foyer', required: true });
+      if (cfg.floors > 1) {
+        rooms.push({ key: 'g-stair', name: 'Staircase', type: 'staircase', required: true });
+      }
+      if (cfg.includeStudy) {
+        rooms.push({ key: 'g-office', name: 'Back Office', type: 'study', required: true });
+      }
+      rooms.push({ key: 'g-wc', name: 'Service WC', type: 'bathroom', required: true });
+      if (cfg.includeParking) {
+        rooms.push({ key: 'g-park', name: 'Parking', type: 'garage', required: true, wallHeight: 0.55 });
+      }
+      floors.push({ levelIndex: 0, name: 'Ground Floor (Commercial)', rooms });
+    } else {
+      rooms.push({ key: `u${l}-stair`, name: 'Stair Landing', type: 'staircase', required: true });
+      rooms.push({ key: `u${l}-office-1`, name: `Office Suite ${l}.1`, type: 'study', required: true });
+      rooms.push({ key: `u${l}-office-2`, name: `Office Suite ${l}.2`, type: 'study', required: true });
+      rooms.push({ key: `u${l}-wc`, name: `Service WC ${l}`, type: 'bathroom', required: true });
+      floors.push({ levelIndex: l, name: `Floor ${l + 1} (Commercial Offices)`, rooms });
+    }
+  }
+
+  const floorMinAreas = floors.map((fl) =>
+    fl.rooms.reduce((sum, rm) => sum + ROOM_SPECS[rm.type].minArea, 0)
+  );
+  return {
+    floors,
+    totalBedrooms: 0,
+    totalBathrooms: cfg.floors,
+    minGroundAreaSqft: floorMinAreas[0] ?? 0,
+    minTotalAreaSqft: floorMinAreas.reduce((a, b) => a + b, 0),
+    requestedFeatures: [
+      'Pure Commercial',
+      `${shopCount} Shop${shopCount > 1 ? 's' : ''}`,
+      ...(requiresShutters ? ['Shutters'] : []),
+      `${cfg.floors}F`,
+      ...(cfg.includeParking ? ['Parking'] : []),
+    ],
+    isCommercial: true,
+    isPureCommercial: true,
+    shopCount,
+    requiresShutters,
+    independentResidentialEntry: false,
+  };
+}
+
+/**
+ * Multi-unit rental program: 2 independent 1BHK/2BHK rental units per floor around a shared staircase core.
+ */
+function buildRentalMultiUnitProgram(cfg: GeneratorConfig): LayoutProgram {
+  const unitsPerFloor = Math.max(2, Math.min(2, Math.round(cfg.rentalUnitsPerFloor ?? 2)));
+  const floors: FloorProgram[] = [];
+
+  for (let l = 0; l < cfg.floors; l++) {
+    const rooms: PlannedRoom[] = [];
+    if (l === 0 && cfg.floors === 1) {
+      rooms.push({ key: 'g-lobby', name: 'Shared Entry', type: 'foyer', required: true });
+    } else {
+      rooms.push({
+        key: l === 0 ? 'g-stair' : `u${l}-stair`,
+        name: l === 0 ? 'Staircase' : 'Stair Landing',
+        type: 'staircase',
+        required: true,
+      });
+    }
+    if (l === 0 && cfg.includeParking) {
+      rooms.push({ key: 'g-park', name: 'Parking', type: 'garage', required: true, wallHeight: 0.55 });
+    }
+    for (let u = 1; u <= unitsPerFloor; u++) {
+      const p = `f${l}-u${u}`;
+      rooms.push({ key: `${p}-living`, name: `Unit ${u} Living`, type: 'living', required: true });
+      rooms.push({ key: `${p}-kitchen`, name: `Unit ${u} Kitchen`, type: 'kitchen', required: true });
+      rooms.push({ key: `${p}-bed`, name: `Unit ${u} Bedroom`, type: 'bedroom', required: true });
+      rooms.push({ key: `${p}-bath`, name: `Unit ${u} Bath`, type: 'bathroom', required: true });
+    }
+    floors.push({
+      levelIndex: l,
+      name: l === 0 ? 'Ground Floor (2 Rental Units)' : `Floor ${l + 1} (2 Rental Units)`,
+      rooms,
+    });
+  }
+
+  const floorMinAreas = floors.map((fl) =>
+    fl.rooms.reduce((sum, rm) => sum + ROOM_SPECS[rm.type].minArea, 0)
+  );
+  return {
+    floors,
+    totalBedrooms: cfg.floors * unitsPerFloor,
+    totalBathrooms: cfg.floors * unitsPerFloor,
+    minGroundAreaSqft: floorMinAreas[0] ?? 0,
+    minTotalAreaSqft: floorMinAreas.reduce((a, b) => a + b, 0),
+    requestedFeatures: [`${unitsPerFloor} Rental Units/Floor`, `${cfg.floors}F`, ...(cfg.includeParking ? ['Parking'] : [])],
+    isRentalMultiUnit: true,
+    rentalUnitsPerFloor: unitsPerFloor,
+  };
+}
+
+/**
+ * Commercial ground floor + residential upper floor(s) program.
+ * Floor 0 contains ONLY shops, independent residential lobby, staircase, optional parking/WC.
+ * Residential living/dining/kitchen/bedrooms sit exclusively on upper floors.
+ */
+function buildCommercialProgram(cfg: GeneratorConfig): LayoutProgram {
+  const shopCount = Math.max(1, Math.min(6, Math.round(cfg.shopCount ?? 2)));
+  const independentResidentialEntry = cfg.independentResidentialEntry !== false;
+  const requiresShutters = cfg.hasShutters !== false;
+  const totalBedrooms = cfg.bhk;
+  const totalBathrooms = resolveBathroomCount(cfg);
+  const resFloors = Math.max(1, cfg.floors - 1);
+  const includeUtility = Boolean(cfg.includeUtility);
+
+  const floors: FloorProgram[] = [];
+
+  // Floor 0: Commercial Ground Floor
+  const groundRooms: PlannedRoom[] = [];
+  for (let i = 1; i <= shopCount; i++) {
+    groundRooms.push({ key: `g-shop-${i}`, name: `Shop ${i}`, type: 'shop', required: true });
+  }
+  if (independentResidentialEntry) {
+    groundRooms.push({ key: 'g-lobby', name: 'Residential Lobby', type: 'foyer', required: true });
+  }
+  if (cfg.floors > 1) {
+    groundRooms.push({ key: 'g-stair', name: 'Staircase', type: 'staircase', required: true });
+  }
+  if (cfg.includeParking) {
+    groundRooms.push({ key: 'g-park', name: 'Parking', type: 'garage', required: true, wallHeight: 0.55 });
+  }
+  floors.push({ levelIndex: 0, name: 'Ground Floor (Commercial)', rooms: groundRooms });
+
+  // Upper Floors (1..floors-1): Residential
+  const bedCounts = Array.from({ length: resFloors }, () => 0);
+  if (resFloors === 1) {
+    bedCounts[0] = totalBedrooms;
+  } else {
+    for (let b = 0; b < totalBedrooms; b++) bedCounts[b % resFloors]++;
+  }
+  const bathCounts = Array.from({ length: resFloors }, () => 0);
+  for (let ba = 0; ba < totalBathrooms; ba++) bathCounts[ba % resFloors]++;
+
+  let bedSerial = 1;
+  let bathSerial = 1;
+  let masterAssigned = false;
+
+  for (let l = 1; l < cfg.floors; l++) {
+    const rIdx = l - 1;
+    const rooms: PlannedRoom[] = [];
+    const name = l === 1 ? 'First Floor (Residential)' : `Floor ${l + 1} (Residential)`;
+    rooms.push({ key: `u${l}-stair`, name: 'Stair Landing', type: 'staircase', required: true });
+
+    if (l === 1) {
+      rooms.push({ key: `u${l}-living`, name: 'Living Room', type: 'living', required: true });
+      rooms.push({ key: `u${l}-dining`, name: 'Dining Hall', type: 'dining', required: true });
+      rooms.push({ key: `u${l}-kitchen`, name: 'Kitchen', type: 'kitchen', required: true });
+      if (includeUtility) rooms.push({ key: `u${l}-util`, name: 'Utility', type: 'utility', required: true });
+      if (cfg.includePooja) rooms.push({ key: `u${l}-pooja`, name: 'Pooja Room', type: 'pooja', required: true });
+    } else {
+      rooms.push({ key: `u${l}-lounge`, name: 'Family Lounge', type: 'living', required: true });
+    }
+
+    if (cfg.includeStudy && l === 1) rooms.push({ key: `u${l}-study`, name: 'Study', type: 'study', required: true });
+    if (cfg.includeTheatre && l === cfg.floors - 1) rooms.push({ key: `u${l}-theatre`, name: 'Home Theatre', type: 'theatre', required: true });
+    if (cfg.includeBalcony && l === 1) {
+      rooms.push({ key: `u${l}-terrace`, name: 'Front Balcony', type: 'balcony', required: true, isBalcony: true, wallHeight: 3.4 });
+    }
+
+    for (let b = 0; b < bedCounts[rIdx]; b++) {
+      if (!masterAssigned) {
+        masterAssigned = true;
+        rooms.push({ key: `f${l}-master`, name: 'Master Suite', type: 'master_bedroom', required: true });
+      } else {
+        rooms.push({ key: `f${l}-bed-${b}`, name: `Bedroom ${bedSerial++}`, type: 'bedroom', required: true });
+      }
+    }
+    for (let ba = 0; ba < bathCounts[rIdx]; ba++) {
+      rooms.push({ key: `f${l}-bath-${ba}`, name: `Bath ${bathSerial++}`, type: 'bathroom', required: true });
+    }
+    floors.push({ levelIndex: l, name, rooms });
+  }
+
+  const floorMinAreas = floors.map((fl) =>
+    fl.rooms.reduce((sum, rm) => sum + ROOM_SPECS[rm.type].minArea, 0)
+  );
+  return {
+    floors,
+    totalBedrooms,
+    totalBathrooms,
+    minGroundAreaSqft: floorMinAreas[0] ?? 0,
+    minTotalAreaSqft: floorMinAreas.reduce((a, b) => a + b, 0),
+    requestedFeatures: [
+      `${shopCount} Shop${shopCount > 1 ? 's' : ''}`,
+      ...(requiresShutters ? ['Shutters'] : []),
+      ...(independentResidentialEntry ? ['Independent Entry'] : []),
+      `${totalBedrooms}BHK Above`,
+      `${cfg.floors}F`,
+      `${totalBathrooms} Bath`,
+      ...(cfg.includeParking ? ['Parking'] : []),
+    ],
+    isCommercial: true,
+    shopCount,
+    requiresShutters,
+    independentResidentialEntry,
+  };
+}
+
+/**
  * Validates plot dimensions, setbacks, configuration bounds, and minimum area feasibility.
  * Returns structured conflicts explaining *why* a configuration is invalid or tight.
  */
@@ -354,7 +599,59 @@ export function validateProgram(
   }
 
   const buildableArea = bw * bd;
-  if (cfg.includeParking && bw < ROOM_SPECS.garage.minWidth + ROOM_SPECS.living.minWidth) {
+  if (cfg.plotCondition === 'irregular') {
+    conflicts.push({
+      code: 'TIGHT_FIT',
+      severity: 'warning',
+      title: 'Irregular plot approximated as inscribed rectangle',
+      detail: 'The layout solver currently packs within an inscribed rectangular buildable envelope and does not clip to irregular polygon vertices.',
+      suggestion: 'Preserve your site survey polygon and verify boundary clearances manually before construction.',
+    });
+  }
+  if (isCommercialConfig(cfg)) {
+    const shopCount = Math.round(cfg.shopCount ?? 2);
+    const pureComm = isPureCommercialConfig(cfg);
+    if (!pureComm && cfg.floors < 2) {
+      conflicts.push({
+        code: 'INVALID_CONFIG',
+        severity: 'error',
+        title: 'Commercial + residential requires at least 2 floors',
+        detail: `Selected ${cfg.floors} floor(s), but residential spaces sit above the ground-floor shops.`,
+        suggestion: 'Set floor count to 2 or 3 floors.',
+      });
+    }
+    if (shopCount < 1 || shopCount > 6) {
+      conflicts.push({
+        code: 'INVALID_CONFIG',
+        severity: 'error',
+        title: 'Unsupported shop count',
+        detail: `Requested ${shopCount} shops. Supported range is 1–6 ground-floor shops.`,
+        suggestion: 'Choose between 1 and 6 shops.',
+      });
+    }
+    const lobbyMin = cfg.independentResidentialEntry !== false ? ROOM_SPECS.foyer.minWidth : 0;
+    const parkMin = cfg.includeParking ? ROOM_SPECS.garage.minWidth : 0;
+    const minFrontage = shopCount * ROOM_SPECS.shop.minWidth + lobbyMin + parkMin;
+    if (bw < minFrontage - 0.1) {
+      conflicts.push({
+        code: 'NARROW_PLOT',
+        severity: 'error',
+        title: 'Road frontage too narrow for requested shops and access',
+        detail: `Buildable road frontage is ${bw.toFixed(1)}', but ${shopCount} shop(s) (${shopCount * ROOM_SPECS.shop.minWidth}')${lobbyMin ? ` + Residential Lobby (${lobbyMin}')` : ''}${parkMin ? ` + Parking (${parkMin}')` : ''} require at least ${minFrontage}'.`,
+        suggestion: cfg.includeParking
+          ? 'Move parking to open setback, reduce shop count, widen frontage, or choose the longer side as road-facing.'
+          : 'Reduce shop count, lower setbacks, widen the plot frontage, or rotate road facing to the longer side.',
+      });
+    } else if (cfg.shopWidthFt && shopCount * cfg.shopWidthFt + lobbyMin + parkMin > bw + 0.1) {
+      conflicts.push({
+        code: 'TIGHT_FIT',
+        severity: 'warning',
+        title: 'Requested shop width scaled to fit buildable frontage',
+        detail: `${shopCount} × ${cfg.shopWidthFt}' shops + access need ${shopCount * cfg.shopWidthFt + lobbyMin + parkMin}' vs ${bw.toFixed(1)}' available; shops will be sized narrower (≥ ${ROOM_SPECS.shop.minWidth}' each).`,
+        suggestion: 'Reduce shop count or move parking out of the ground-floor frontage if wider bays are required.',
+      });
+    }
+  } else if (cfg.includeParking && bw < ROOM_SPECS.garage.minWidth + ROOM_SPECS.living.minWidth) {
     conflicts.push({
       code: 'NARROW_PLOT',
       severity: 'error',

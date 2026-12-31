@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { AISidebar } from './components/AISidebar';
 import { BottomDock } from './components/BottomDock';
+import { ConsultationView } from './components/ConsultationView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FacingPrompt } from './components/FacingPrompt';
 import { HouseViewer3D } from './components/HouseViewer3D';
@@ -10,7 +11,28 @@ import { BudgetView, DashboardView, ExportView, MaterialsView, RulesView } from 
 import { useHouseStore } from './store/useHouseStore';
 
 export default function App() {
-  const { view, undo, redo, rotateRoom, selectedRoomId, lastToast, clearToast } = useHouseStore();
+  const {
+    view,
+    undo,
+    redo,
+    rotateRoom,
+    selectedRoomId,
+    selectedRoomIds,
+    selectedOpeningId,
+    gridSpacing,
+    model,
+    activeLevelIndex,
+    toggleRoomLock,
+    setRoomsLocked,
+    tryMoveSelectedRooms,
+    tryDeleteSelection,
+    tryUpdateOpening,
+    flipOpeningSwing,
+    clearSelection,
+    setEditorTool,
+    lastToast,
+    clearToast,
+  } = useHouseStore();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -18,21 +40,103 @@ export default function App() {
       const inInput = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
       if (inInput) return;
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      const key = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && key === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && key === 'y') {
         e.preventDefault();
         redo();
-      } else if (!e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'r' && selectedRoomId) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (key === 'escape') {
+        clearSelection();
+        setEditorTool('select');
+      } else if (key === 'r' && selectedRoomId) {
         e.preventDefault();
         rotateRoom(selectedRoomId, 1);
+      } else if (key === 'l' && selectedRoomIds.length > 0) {
+        e.preventDefault();
+        if (selectedRoomIds.length === 1) toggleRoomLock(selectedRoomIds[0]);
+        else {
+          const lvl = model.levels[activeLevelIndex];
+          const allLocked = lvl
+            ? selectedRoomIds.every((id) => lvl.rooms.find((r) => r.id === id)?.locked)
+            : false;
+          setRoomsLocked(selectedRoomIds, !allLocked);
+        }
+      } else if (key === 'f' && selectedOpeningId) {
+        e.preventDefault();
+        flipOpeningSwing(selectedOpeningId, 'cycle');
+      } else if (key === 'delete' || key === 'backspace') {
+        if (selectedOpeningId || selectedRoomIds.length > 0) {
+          e.preventDefault();
+          tryDeleteSelection();
+        }
+      } else if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(key)) {
+        const step = e.shiftKey ? 0.25 : gridSpacing;
+        if (selectedRoomIds.length > 0) {
+          e.preventDefault();
+          const dx = key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0;
+          const dy = key === 'arrowup' ? -step : key === 'arrowdown' ? step : 0;
+          tryMoveSelectedRooms(dx, dy);
+        } else if (selectedOpeningId) {
+          const lvl = model.levels[activeLevelIndex];
+          const op = lvl?.openings.find((o) => o.id === selectedOpeningId);
+          const room = op ? lvl?.rooms.find((r) => r.id === op.roomId) : undefined;
+          if (op && room) {
+            e.preventDefault();
+            const isH = op.side === 'north' || op.side === 'south';
+            const edgeLen = isH ? room.width : room.depth;
+            const dir =
+              isH && key === 'arrowleft'
+                ? -1
+                : isH && key === 'arrowright'
+                ? 1
+                : !isH && key === 'arrowup'
+                ? -1
+                : !isH && key === 'arrowdown'
+                ? 1
+                : 0;
+            if (dir !== 0 && edgeLen > 0) {
+              tryUpdateOpening(op.id, { offset: +(op.offset + (dir * step) / edgeLen).toFixed(3) });
+            }
+          }
+        }
+      } else if (view === 'studio' || view === 'plan') {
+        if (key === 'v') setEditorTool('select');
+        else if (key === 'h') setEditorTool('pan');
+        else if (key === 'd') setEditorTool('add_door');
+        else if (key === 'w') setEditorTool('add_window');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, rotateRoom, selectedRoomId]);
+  }, [
+    view,
+    undo,
+    redo,
+    rotateRoom,
+    selectedRoomId,
+    selectedRoomIds,
+    selectedOpeningId,
+    gridSpacing,
+    model,
+    activeLevelIndex,
+    toggleRoomLock,
+    setRoomsLocked,
+    tryMoveSelectedRooms,
+    tryDeleteSelection,
+    tryUpdateOpening,
+    flipOpeningSwing,
+    clearSelection,
+    setEditorTool,
+  ]);
 
   useEffect(() => {
     if (!lastToast) return;
@@ -44,6 +148,8 @@ export default function App() {
     <div className="h-screen w-screen flex flex-col bg-[#f5f5f7] text-[#1d1d1f] overflow-hidden">
       <TopBar />
       <FacingPrompt />
+
+      {view === 'consult' && <ConsultationView />}
 
       {view === 'studio' && (
         <main className="flex-1 flex flex-col min-h-0 overflow-hidden">

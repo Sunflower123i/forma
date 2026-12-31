@@ -31,6 +31,7 @@ export function generateDXF(model: HouseModel, geom: HouseGeometry): string {
     { name: 'WALLS_INT', color: 2 },
     { name: 'DOORS', color: 3 },
     { name: 'WINDOWS', color: 5 },
+    { name: 'SHUTTERS', color: 1 },
     { name: 'ROOMS', color: 1 },
     { name: 'TEXT', color: 7 },
     { name: 'DIMENSIONS', color: 6 },
@@ -83,7 +84,12 @@ export function generateDXF(model: HouseModel, geom: HouseGeometry): string {
       // Openings as double lines / ticks
       for (const item of w.openings) {
         const op = item.opening;
-        const layerOp = op.type === 'window' || op.type === 'sliding_door' ? 'WINDOWS' : 'DOORS';
+        const layerOp =
+          op.type === 'shutter'
+            ? 'SHUTTERS'
+            : op.type === 'window' || op.type === 'sliding_door'
+            ? 'WINDOWS'
+            : 'DOORS';
         const half = op.width / 2;
         if (w.orientation === 'horizontal') {
           const cx = w.x1 + item.centerDist;

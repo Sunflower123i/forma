@@ -43,6 +43,8 @@ export function calculateBOQ(model: HouseModel, geom: HouseGeometry): BoqSummary
     (s, l) => s + l.openings.filter((o) => o.type === 'door').length,
     0
   );
+  const shutterItems = model.levels.flatMap((l) => l.openings.filter((o) => o.type === 'shutter'));
+  const shutterArea = Math.round(shutterItems.reduce((a, o) => a + o.width * o.height, 0));
   const roofArea = Math.round(geom.levels[geom.levels.length - 1]?.builtUpArea ?? geom.groundFootprint);
   const woodFeatureArea = Math.round(extWallSqft * 0.14);
   const bathroomCount = model.levels.reduce(
@@ -184,6 +186,21 @@ export function calculateBOQ(model: HouseModel, geom: HouseGeometry): BoqSummary
       totalINR: Math.round(Math.max(1, solidDoorCount) * 28000 * mult),
       formula: 'Hosted door openings count',
     },
+    ...(shutterItems.length > 0
+      ? [
+          {
+            id: 'boq-shutters',
+            category: 'Openings',
+            name: 'Commercial Rolling Steel Shutters',
+            spec: `${shutterItems.length} motorized/manual GI shutter bay(s) with guides & hood`,
+            quantity: shutterArea,
+            unit: 'sq.ft',
+            unitRateINR: Math.round(240 * mult),
+            totalINR: Math.round(shutterArea * 240 * mult),
+            formula: 'Total shutter opening area × ₹/sq.ft',
+          },
+        ]
+      : []),
     {
       id: 'boq-mep',
       category: 'MEP',

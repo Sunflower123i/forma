@@ -69,4 +69,5 @@ export const ROOM_META: Record<RoomType, { label: string; colorDark: string; col
   courtyard: { label: 'Courtyard', colorDark: 'rgba(71, 105, 86, 0.16)', colorPaper: '#eef5ef', minWidth: 6, minArea: 48 },
   pooja: { label: 'Sanctuary', colorDark: 'rgba(255, 255, 255, 0.05)', colorPaper: '#f8f7f4', minWidth: 4, minArea: 20 },
   walk_in: { label: 'Walk-in', colorDark: 'rgba(148, 163, 184, 0.07)', colorPaper: '#f3f4f6', minWidth: 4.5, minArea: 24 },
+  shop: { label: 'Shop', colorDark: 'rgba(59, 130, 246, 0.14)', colorPaper: '#eef2f6', minWidth: 8, minArea: 80 },
 };

@@ -16,6 +16,7 @@ export type {
   LayoutGenerationResult,
   LayoutGoal,
   ScoreBreakdown,
+  ScoreMetricDetail,
   ValidationIssue,
   ValidationResult,
 } from './layout/types';
@@ -46,6 +47,14 @@ export interface LayoutScore {
   potentialVentilation?: number;
   explanation?: string;
   disclaimer?: string;
+  pros?: string[];
+  cons?: string[];
+  metrics?: import('./layout/types').ScoreMetricDetail[];
+  typologyMetrics?: Array<{ label: string; score: number }>;
+  weightRationale?: string;
+  referenceNotes?: Array<{ source: string; url: string; principle: string; assumption: string }>;
+  validationWarnings?: import('./layout/types').ValidationIssue[];
+  typology?: LayoutCandidate['typology'];
 }
 
 export interface GeneratedResult {
@@ -75,7 +84,7 @@ export const DEFAULT_GENERATOR_CONFIG: GeneratorConfig = {
   seed: 1042,
 };
 
-function toLegacyScore(
+export function toLayoutScore(
   candidate: LayoutCandidate | null,
   evaluated: number,
   algorithm: string
@@ -110,6 +119,14 @@ function toLegacyScore(
     potentialVentilation: s.potentialVentilation,
     explanation: s.explanation,
     disclaimer: s.disclaimer,
+    pros: s.pros,
+    cons: s.cons,
+    metrics: s.metrics,
+    typologyMetrics: s.typologyMetrics,
+    weightRationale: s.weightRationale,
+    referenceNotes: s.referenceNotes,
+    validationWarnings: candidate.validation.issues.filter((i) => i.severity === 'warning' || i.severity === 'info'),
+    typology: candidate.typology,
   };
 }
 
@@ -122,7 +139,7 @@ export function generateOptimalPlan(cfg: GeneratorConfig, candidates = 16): Gene
   return {
     ok: full.ok,
     model: full.selected ? full.selected.model : null,
-    score: toLegacyScore(full.selected, full.candidatesEvaluated, full.algorithm),
+    score: toLayoutScore(full.selected, full.candidatesEvaluated, full.algorithm),
     candidates: full.candidates,
     conflicts: full.conflicts,
     full,

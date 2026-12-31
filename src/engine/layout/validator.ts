@@ -1,8 +1,8 @@
 import { hasRoomCollision, rectsOverlap } from '../spatial';
 import type { PlotAnalysis } from '../plot';
-import type { HouseModel, Level, Room, Side } from '../../types/house';
+import type { HouseModel, Level, Opening, Room, Side } from '../../types/house';
 import { ROOM_SPECS } from './program';
-import type { LayoutProgram, ValidationIssue, ValidationResult } from './types';
+import type { GeneratorConfig, LayoutProgram, ValidationIssue, ValidationResult } from './types';
 
 const TOL = 0.16;
 
@@ -165,14 +165,21 @@ export function getExposedRoomSides(
 }
 
 /**
+ * Checks whether a room touches a given buildable boundary side.
+ */
+export function touchesBoundarySide(room: Room, plot: PlotAnalysis, side: Side): boolean {
+  const b = plot.buildable;
+  if (side === 'south') return Math.abs(room.y + room.depth - (b.y + b.depth)) <= 0.6;
+  if (side === 'north') return Math.abs(room.y - b.y) <= 0.6;
+  if (side === 'east') return Math.abs(room.x + room.width - (b.x + b.width)) <= 0.6;
+  return Math.abs(room.x - b.x) <= 0.6;
+}
+
+/**
  * Checks whether a room touches the road-facing buildable boundary.
  */
 function touchesRoadSide(room: Room, plot: PlotAnalysis): boolean {
-  const b = plot.buildable;
-  if (plot.roadSide === 'south') return Math.abs(room.y + room.depth - (b.y + b.depth)) <= 0.6;
-  if (plot.roadSide === 'north') return Math.abs(room.y - b.y) <= 0.6;
-  if (plot.roadSide === 'east') return Math.abs(room.x + room.width - (b.x + b.width)) <= 0.6;
-  return Math.abs(room.x - b.x) <= 0.6;
+  return touchesBoundarySide(room, plot, plot.roadSide);
 }
 
 /**
@@ -194,7 +201,7 @@ export function buildConnectivityGraph(level: Level): Map<string, Set<string>> {
  * Builds a portal graph strictly from actual doors/arches/sliding_doors on shared walls.
  * Also links any open garage directly to its adjacent living/foyer/dining entry edge.
  */
-function buildPortalGraph(level: Level): Map<string, Set<string>> {
+export function buildPortalGraph(level: Level): Map<string, Set<string>> {
   const adj = new Map<string, Set<string>>();
   for (const r of level.rooms) adj.set(r.id, new Set());
 
@@ -230,7 +237,8 @@ function buildPortalGraph(level: Level): Map<string, Set<string>> {
 export function validateCandidate(
   model: HouseModel,
   plot: PlotAnalysis,
-  program?: LayoutProgram
+  program?: LayoutProgram,
+  cfg?: GeneratorConfig
 ): ValidationResult {
   const issues: ValidationIssue[] = [];
   let overlapCount = 0;
@@ -240,10 +248,12 @@ export function validateCandidate(
   let stairsAligned = true;
 
   const b = plot.buildable;
+  const isCommercial = Boolean(program?.isCommercial || model.levels[0]?.rooms.some((r) => r.type === 'shop'));
 
   // 1. Validate each floor independently
   for (const lvl of model.levels) {
     const roomMap = new Map(lvl.rooms.map((r) => [r.id, r]));
+    const isCommercialGround = isCommercial && lvl.index === 0;
 
     // Overlaps
     for (let i = 0; i < lvl.rooms.length; i++) {
@@ -330,6 +340,44 @@ export function validateCandidate(
           message: `${r.name} area ${Math.round(area)} sq.ft is below ${spec.minArea} sq.ft.`,
         });
       }
+      /**
+       * FORMA room-specific proportion & functional sizing heuristics (anchored to ROOM_SPECS):
+       * - Functional concerns: service rooms (bathroom/utility/pooja/walk_in) > 1.15 * maxAspect or > 2.2 * prefArea,
+       *   or kitchens > 2.4 * prefArea.
+       * - Architectural quality warnings: habitable rooms > 1.35 * maxAspect, or secondary spaces
+       *   (guest/bedroom/study/foyer) > 2.4 * prefArea.
+       */
+      const maxSide = Math.max(r.width, r.depth);
+      const aspect = maxSide / Math.max(0.5, minSide);
+      const isServiceSpace = r.type === 'bathroom' || r.type === 'utility' || r.type === 'pooja' || r.type === 'walk_in';
+      const aspectLimit = isServiceSpace ? spec.maxAspect * 1.15 : spec.maxAspect * 1.35;
+      if (!r.isBalcony && aspect > aspectLimit) {
+        issues.push({
+          code: 'POOR_PROPORTION',
+          severity: 'warning',
+          category: isServiceSpace ? 'functional' : 'architectural_quality',
+          levelIndex: lvl.index,
+          roomId: r.id,
+          message: `${r.name} has an elongated aspect ratio (${aspect.toFixed(1)}:1 vs FORMA heuristic <= ${aspectLimit.toFixed(1)}:1) on ${lvl.name}.`,
+          recommendation: isServiceSpace
+            ? 'Cap service-room depth or widen its narrow side to avoid bowling-alley usability issues.'
+            : 'Rebalance room width and depth so furniture layout remains functional.',
+        });
+      }
+      const prefArea = spec.preferredWidth * spec.preferredDepth;
+      const isSecondarySpace = r.type === 'bedroom' || r.type === 'study' || r.type === 'foyer';
+      const areaCapMult = isServiceSpace ? 2.2 : 2.4;
+      if ((isServiceSpace || isSecondarySpace || r.type === 'kitchen') && area > prefArea * areaCapMult) {
+        issues.push({
+          code: 'POOR_PROPORTION',
+          severity: 'warning',
+          category: isServiceSpace || r.type === 'kitchen' ? 'functional' : 'architectural_quality',
+          levelIndex: lvl.index,
+          roomId: r.id,
+          message: `${r.name} (${Math.round(area)} sq.ft) is oversized relative to FORMA's ${r.type} target (~${Math.round(prefArea)} sq.ft) on ${lvl.name}.`,
+          recommendation: 'Reallocate excess floor area to living, dining, or outdoor space.',
+        });
+      }
     }
 
     // Room reachability via BFS on shared-wall connectivity graph (and portal check for enclosed rooms)
@@ -364,7 +412,7 @@ export function validateCandidate(
         }
       }
 
-      // Check portal reachability (actual doors/arches) ignoring open garages & courtyards
+      // Check portal reachability (actual doors/arches) ignoring open garages, courtyards & road-facing shops
       const portalVisited = new Set<string>([startRoom.id]);
       const pQueue = [startRoom.id];
       while (pQueue.length > 0) {
@@ -378,6 +426,7 @@ export function validateCandidate(
       }
       for (const r of lvl.rooms) {
         if (r.type === 'garage' || r.openToSky || r.type === 'balcony' || r.type === 'terrace') continue;
+        if (isCommercialGround && r.type === 'shop') continue;
         if (!portalVisited.has(r.id) && visited.has(r.id)) {
           unreachableRooms.push(`${r.name} (no doorway)`);
           issues.push({
@@ -393,10 +442,20 @@ export function validateCandidate(
       // WITHOUT passing through another bedroom or bathroom.
       const safeVisited = new Set<string>([startRoom.id]);
       const sQueue = [startRoom.id];
+      // Prevent routing through private rooms (bedrooms), service spaces (kitchen/bath/utility), or open-to-sky voids
+      const isNonCirculationTransit = (t: Room['type'], openToSky?: boolean) =>
+        Boolean(openToSky) ||
+        t === 'bedroom' ||
+        t === 'master_bedroom' ||
+        t === 'bathroom' ||
+        t === 'kitchen' ||
+        t === 'utility' ||
+        t === 'walk_in';
+
       while (sQueue.length > 0) {
         const cur = sQueue.shift()!;
         const curRoom = roomMap.get(cur);
-        if (cur !== startRoom.id && curRoom && (curRoom.type === 'bedroom' || curRoom.type === 'master_bedroom' || curRoom.type === 'bathroom')) {
+        if (cur !== startRoom.id && curRoom && isNonCirculationTransit(curRoom.type, curRoom.openToSky)) {
           continue;
         }
         for (const nxt of portals.get(cur) ?? []) {
@@ -413,14 +472,179 @@ export function validateCandidate(
             code: 'WALKTHROUGH_BEDROOM',
             levelIndex: lvl.index,
             roomId: r.id,
-            message: `${r.name} is only accessible through another bedroom or bathroom on ${lvl.name}.`,
+            message: `${r.name} is only accessible through a kitchen, service space, or another private room on ${lvl.name}.`,
           });
         }
       }
     }
 
-    // Required adjacencies on ground floor
-    if (lvl.index === 0) {
+    // Commercial ground-floor validations (shops, shutters, independent residential entry & stair access)
+    if (isCommercialGround) {
+      const shops = lvl.rooms.filter((r) => r.type === 'shop');
+      const foyer = lvl.rooms.find((r) => r.type === 'foyer');
+      const stair = lvl.rooms.find((r) => r.type === 'staircase');
+      const garage = lvl.rooms.find((r) => r.type === 'garage');
+      const expectedShops = program?.shopCount ?? shops.length;
+      const requireShutters = program?.requiresShutters !== false;
+      const requireIndep = program?.independentResidentialEntry !== false;
+
+      if (shops.length !== expectedShops) {
+        issues.push({
+          code: 'COMMERCIAL_REQUIREMENT',
+          levelIndex: 0,
+          message: `Expected ${expectedShops} commercial shop(s) on ground floor, got ${shops.length}.`,
+        });
+      }
+      for (const shop of shops) {
+        if (!touchesRoadSide(shop, plot)) {
+          issues.push({
+            code: 'COMMERCIAL_REQUIREMENT',
+            levelIndex: 0,
+            roomId: shop.id,
+            message: `${shop.name} must touch the road-facing boundary for customer access.`,
+          });
+        }
+        const roadOps = lvl.openings.filter((o) => o.roomId === shop.id && o.side === plot.roadSide);
+        if (requireShutters) {
+          const shutter = roadOps.find((o) => o.type === 'shutter' && o.width >= 6.0 - 0.1 && o.height >= 7.0 && o.sillHeight === 0);
+          if (!shutter) {
+            issues.push({
+              code: 'COMMERCIAL_REQUIREMENT',
+              levelIndex: 0,
+              roomId: shop.id,
+              message: `${shop.name} is missing a road-facing roller shutter opening.`,
+            });
+          }
+        } else if (!roadOps.some((o) => o.type === 'door' || o.type === 'sliding_door' || o.type === 'shutter')) {
+          issues.push({
+            code: 'COMMERCIAL_REQUIREMENT',
+            levelIndex: 0,
+            roomId: shop.id,
+            message: `${shop.name} is missing a road-facing entrance opening.`,
+          });
+        }
+      }
+      if (requireIndep) {
+        if (!foyer || !touchesRoadSide(foyer, plot)) {
+          issues.push({
+            code: 'COMMERCIAL_REQUIREMENT',
+            levelIndex: 0,
+            roomId: foyer?.id,
+            message: 'Independent residential lobby must touch the road-facing boundary.',
+          });
+        } else {
+          const hasRoadDoor = lvl.openings.some(
+            (o) => o.roomId === foyer.id && o.side === plot.roadSide && (o.type === 'door' || o.type === 'arch' || o.type === 'sliding_door')
+          );
+          if (!hasRoadDoor) {
+            issues.push({
+              code: 'COMMERCIAL_REQUIREMENT',
+              levelIndex: 0,
+              roomId: foyer.id,
+              message: 'Residential lobby is missing its independent road-facing entrance door.',
+            });
+          }
+          // Verify foyer reaches staircase via portals WITHOUT entering any shop
+          if (stair) {
+            const shopIds = new Set(shops.map((s) => s.id));
+            const seen = new Set<string>([foyer.id]);
+            const q = [foyer.id];
+            while (q.length > 0) {
+              const cur = q.shift()!;
+              for (const nxt of portals.get(cur) ?? []) {
+                if (shopIds.has(nxt) || seen.has(nxt)) continue;
+                seen.add(nxt);
+                q.push(nxt);
+              }
+            }
+            if (!seen.has(stair.id)) {
+              issues.push({
+                code: 'COMMERCIAL_REQUIREMENT',
+                levelIndex: 0,
+                roomId: stair.id,
+                message: 'Staircase must be accessible from the residential lobby without entering any shop.',
+              });
+            }
+          }
+          // Ensure no shop has an internal doorway into residential lobby/staircase or another shop
+          for (const shop of shops) {
+            for (const nxt of portals.get(shop.id) ?? []) {
+              const target = roomMap.get(nxt);
+              if (target && (target.type === 'foyer' || target.type === 'staircase')) {
+                issues.push({
+                  code: 'COMMERCIAL_REQUIREMENT',
+                  levelIndex: 0,
+                  roomId: shop.id,
+                  message: `${shop.name} must not open directly into the independent residential ${target.name}.`,
+                });
+              } else if (target && target.type === 'shop') {
+                issues.push({
+                  code: 'COMMERCIAL_REQUIREMENT',
+                  levelIndex: 0,
+                  roomId: shop.id,
+                  message: `${shop.name} must not require pass-through access via ${target.name}.`,
+                });
+              }
+            }
+          }
+        }
+      }
+      // Verify service WC is reachable from commercial lobby without crossing a shop
+      const serviceWc = lvl.rooms.find((r) => r.type === 'bathroom');
+      if (serviceWc && foyer) {
+        const shopIds = new Set(shops.map((s) => s.id));
+        const seen = new Set<string>([foyer.id]);
+        const q = [foyer.id];
+        while (q.length > 0) {
+          const cur = q.shift()!;
+          for (const nxt of portals.get(cur) ?? []) {
+            if (shopIds.has(nxt) || seen.has(nxt)) continue;
+            seen.add(nxt);
+            q.push(nxt);
+          }
+        }
+        if (!seen.has(serviceWc.id)) {
+          issues.push({
+            code: 'COMMERCIAL_REQUIREMENT',
+            levelIndex: 0,
+            roomId: serviceWc.id,
+            message: `${serviceWc.name} must be accessible from ${foyer.name} without passing through a shop.`,
+          });
+        }
+      }
+      if (garage && !touchesRoadSide(garage, plot)) {
+        issues.push({
+          code: 'BAD_ADJACENCY',
+          levelIndex: 0,
+          roomId: garage.id,
+          message: 'Parking bay must touch the road-facing buildable boundary.',
+        });
+      }
+    }
+
+    // Corner dual-frontage validation across all typologies: verify actual flank-boundary opening on exposed wall
+    if (lvl.index === 0 && cfg?.plotCondition === 'corner') {
+      const flanks: Side[] = plot.roadSide === 'north' || plot.roadSide === 'south' ? ['east', 'west'] : ['north', 'south'];
+      const hasFlankAccess = lvl.openings.some((o) => {
+        if (!flanks.includes(o.side)) return false;
+        if (o.type !== 'door' && o.type !== 'sliding_door' && o.type !== 'shutter') return false;
+        const owner = roomMap.get(o.roomId);
+        if (!owner || !touchesBoundarySide(owner, plot, o.side)) return false;
+        return getExposedRoomSides(owner, lvl.rooms, 1.5).some((e) => e.side === o.side);
+      });
+      if (!hasFlankAccess) {
+        issues.push({
+          code: 'COMMERCIAL_REQUIREMENT',
+          levelIndex: 0,
+          message: 'Corner plot layout must activate the secondary flank road with an opening on an exposed flank-facing wall.',
+          recommendation: 'Place a secondary entrance or display opening on a room touching the flank road boundary.',
+        });
+      }
+    }
+
+    // Required adjacencies on primary residential floor (floor 0 for homes, floor 1 for commercial+residential; none for pure commercial)
+    const primaryResIndex = program?.isPureCommercial ? -1 : isCommercial ? 1 : 0;
+    if (lvl.index === primaryResIndex) {
       const kitchen = lvl.rooms.find((r) => r.type === 'kitchen');
       const dining = lvl.rooms.find((r) => r.type === 'dining');
       const living = lvl.rooms.find((r) => r.type === 'living');
@@ -430,7 +654,7 @@ export function validateCandidate(
       if (kitchen && dining && !conn.get(kitchen.id)?.has(dining.id)) {
         issues.push({
           code: 'BAD_ADJACENCY',
-          levelIndex: 0,
+          levelIndex: lvl.index,
           roomId: kitchen.id,
           message: 'Kitchen must share an edge with Dining Hall.',
         });
@@ -438,12 +662,12 @@ export function validateCandidate(
       if (living && dining && !conn.get(living.id)?.has(dining.id)) {
         issues.push({
           code: 'BAD_ADJACENCY',
-          levelIndex: 0,
+          levelIndex: lvl.index,
           roomId: living.id,
           message: 'Living Room must connect directly to Dining Hall.',
         });
       }
-      if (garage && !touchesRoadSide(garage, plot)) {
+      if (lvl.index === 0 && garage && !touchesRoadSide(garage, plot)) {
         issues.push({
           code: 'BAD_ADJACENCY',
           levelIndex: 0,
@@ -454,22 +678,175 @@ export function validateCandidate(
       if (utility && kitchen && !conn.get(utility.id)?.has(kitchen.id)) {
         issues.push({
           code: 'BAD_ADJACENCY',
-          levelIndex: 0,
+          levelIndex: lvl.index,
           roomId: utility.id,
           message: 'Utility must be adjacent to Kitchen.',
         });
       }
     }
 
-    // Opening sanity
+    // Multi-unit rental independence: every unit's living room must connect directly to shared stair/entry without crossing another unit,
+    // no cross-unit private doorways may exist, and each unit's rooms must be internally connected.
+    if (program?.isRentalMultiUnit) {
+      const hub = lvl.rooms.find((r) => r.type === 'staircase') ?? lvl.rooms.find((r) => r.type === 'foyer');
+      const unitLivings = lvl.rooms.filter((r) => r.type === 'living');
+      if (hub && unitLivings.length >= 2) {
+        const hubNeighbors = portals.get(hub.id) ?? new Set<string>();
+        for (const ul of unitLivings) {
+          if (!hubNeighbors.has(ul.id)) {
+            issues.push({
+              code: 'COMMERCIAL_REQUIREMENT',
+              levelIndex: lvl.index,
+              roomId: ul.id,
+              message: `${ul.name} must have an independent doorway directly off ${hub.name}.`,
+            });
+          }
+          const prefix = ul.name.match(/^(Unit \d+)\s/)?.[1];
+          if (prefix) {
+            const unitRooms = lvl.rooms.filter((r) => r.name.startsWith(`${prefix} `));
+            const unitIds = new Set(unitRooms.map((r) => r.id));
+            const seen = new Set<string>([ul.id]);
+            const q = [ul.id];
+            while (q.length > 0) {
+              const cur = q.shift()!;
+              for (const nxt of portals.get(cur) ?? []) {
+                if (!unitIds.has(nxt)) {
+                  const target = roomMap.get(nxt);
+                  const targetPrefix = target?.name.match(/^(Unit \d+)\s/)?.[1];
+                  if (targetPrefix && targetPrefix !== prefix) {
+                    issues.push({
+                      code: 'COMMERCIAL_REQUIREMENT',
+                      levelIndex: lvl.index,
+                      roomId: cur,
+                      message: `Cross-unit private doorway detected between ${prefix} and ${targetPrefix} on ${lvl.name}.`,
+                    });
+                  }
+                  continue;
+                }
+                if (!seen.has(nxt)) {
+                  seen.add(nxt);
+                  q.push(nxt);
+                }
+              }
+            }
+            for (const ur of unitRooms) {
+              if (!seen.has(ur.id)) {
+                issues.push({
+                  code: 'UNREACHABLE_ROOM',
+                  levelIndex: lvl.index,
+                  roomId: ur.id,
+                  message: `${ur.name} is not internally connected to ${ul.name} on ${lvl.name}.`,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Opening geometry, wall bounds, exterior shutter check & overlap sanity
+    const openingsByWall = new Map<string, Array<{ id: string; start: number; end: number }>>();
     for (const op of lvl.openings) {
       const owner = roomMap.get(op.roomId);
       if (!owner) {
-        issues.push({ code: 'OPENING_INVALID', levelIndex: lvl.index, message: `Opening ${op.id} references missing room.` });
+        issues.push({ code: 'OPENING_INVALID', levelIndex: lvl.index, openingId: op.id, message: `Opening ${op.id} references missing room.` });
         continue;
       }
       if (op.offset <= 0 || op.offset >= 1 || op.width <= 0) {
-        issues.push({ code: 'OPENING_INVALID', levelIndex: lvl.index, roomId: owner.id, message: `Opening ${op.id} has invalid geometry.` });
+        issues.push({ code: 'OPENING_INVALID', levelIndex: lvl.index, roomId: owner.id, openingId: op.id, message: `Opening ${op.id} has invalid geometry.` });
+        continue;
+      }
+      const edgeLen = op.side === 'north' || op.side === 'south' ? owner.width : owner.depth;
+      const center = op.offset * edgeLen;
+      const s = center - op.width / 2;
+      const e = center + op.width / 2;
+      if (s < -0.1 || e > edgeLen + 0.1) {
+        issues.push({
+          code: 'OPENING_INVALID',
+          levelIndex: lvl.index,
+          roomId: owner.id,
+          openingId: op.id,
+          message: `Opening ${op.id} (${op.type}) extends beyond ${owner.name}'s ${op.side} wall (${edgeLen.toFixed(1)}').`,
+        });
+      }
+      if (op.type === 'shutter' || op.type === 'window') {
+        const isExposed = getExposedRoomSides(owner, lvl.rooms, 1.5).some((ex) => ex.side === op.side);
+        if (!isExposed) {
+          issues.push({
+            code: 'OPENING_INVALID',
+            category: 'geometric',
+            levelIndex: lvl.index,
+            roomId: owner.id,
+            openingId: op.id,
+            message: `${op.type === 'shutter' ? 'Roller shutter' : 'Window'} ${op.id} on ${owner.name} is placed on an internal partition rather than an exposed exterior or courtyard wall.`,
+          });
+        }
+      }
+      const wallKey = `${owner.id}:${op.side}`;
+      const list = openingsByWall.get(wallKey) ?? [];
+      for (const prev of list) {
+        if (Math.min(e, prev.end) - Math.max(s, prev.start) > 0.05) {
+          issues.push({
+            code: 'OPENING_INVALID',
+            levelIndex: lvl.index,
+            roomId: owner.id,
+            openingId: op.id,
+            message: `Opening ${op.id} overlaps opening ${prev.id} on ${owner.name} (${op.side} wall).`,
+          });
+          break;
+        }
+      }
+      list.push({ id: op.id, start: s, end: e });
+      openingsByWall.set(wallKey, list);
+    }
+
+    // 1b. Door-swing clearance vs furniture & overlapping door swings inside each room
+    const swingBox = (owner: Room, op: Opening) => {
+      const len = op.side === 'north' || op.side === 'south' ? owner.width : owner.depth;
+      const cx = owner.x + (op.side === 'north' || op.side === 'south' ? op.offset * len : op.side === 'west' ? op.width / 2 : owner.width - op.width / 2);
+      const cy = owner.y + (op.side === 'east' || op.side === 'west' ? op.offset * len : op.side === 'north' ? op.width / 2 : owner.depth - op.width / 2);
+      return { x: cx - op.width / 2, y: cy - op.width / 2, width: op.width, depth: op.width };
+    };
+    for (const r of lvl.rooms) {
+      const inDoors = lvl.openings.filter((o) => o.roomId === r.id && o.type === 'door' && !(o.swing ?? 'in-left').startsWith('out'));
+      const boxes = inDoors.map((d) => ({ op: d, box: swingBox(r, d) }));
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          if (rectsOverlap(boxes[i].box, boxes[j].box, 0.25)) {
+            issues.push({
+              code: 'OPENING_INVALID',
+              severity: 'warning',
+              category: 'functional',
+              levelIndex: lvl.index,
+              roomId: r.id,
+              openingId: boxes[i].op.id,
+              message: `Door swings in ${r.name} overlap between ${boxes[i].op.id} and ${boxes[j].op.id} on ${lvl.name}.`,
+              recommendation: 'Flip one door swing or separate doorway offsets.',
+            });
+          }
+        }
+        const furns = lvl.furniture.filter((f) => f.roomId === r.id);
+        for (const f of furns) {
+          const fBox = {
+            x: r.x + f.relX * r.width - f.width / 2,
+            y: r.y + f.relY * r.depth - f.depth / 2,
+            width: f.width,
+            depth: f.depth,
+          };
+          if (rectsOverlap(boxes[i].box, fBox, 0.25)) {
+            issues.push({
+              code: 'POOR_PROPORTION',
+              severity: 'warning',
+              category: 'functional',
+              levelIndex: lvl.index,
+              roomId: r.id,
+              openingId: boxes[i].op.id,
+              message: `Door ${boxes[i].op.id} swing in ${r.name} conflicts with ${f.type} clearance on ${lvl.name}.`,
+              recommendation: 'Reposition furniture or reverse door swing direction.',
+            });
+            break;
+          }
+        }
       }
     }
   }
@@ -499,6 +876,20 @@ export function validateCandidate(
             levelIndex: i,
             roomId: s.id,
             message: `Staircase on ${model.levels[i].name} does not align vertically with Ground Floor staircase.`,
+          });
+        }
+      }
+      for (const s of stairs) {
+        if (!s) continue;
+        const longSpan = Math.max(s.width, s.depth);
+        if (longSpan < 9.0) {
+          issues.push({
+            code: 'STAIR_ALIGNMENT',
+            severity: 'warning',
+            category: 'functional',
+            roomId: s.id,
+            message: `${s.name} clear run/landing span (${longSpan.toFixed(1)}') is below FORMA's 9.0' usability heuristic.`,
+            recommendation: 'Lengthen staircase bay for comfortable tread run and landing clearance (verify local code).',
           });
         }
       }
@@ -541,8 +932,19 @@ export function validateCandidate(
     }
   }
 
+  // 4. Irregular plot approximation disclosure (warning, non-blocking)
+  if (cfg?.plotCondition === 'irregular') {
+    issues.push({
+      code: 'IRREGULAR_PLOT_APPROXIMATION',
+      severity: 'warning',
+      message:
+        'Irregular plot boundary is approximated as an inscribed rectangular buildable envelope; polygon-boundary compliance is not verified.',
+      recommendation: 'Verify final footprint against the actual site survey polygon before construction.',
+    });
+  }
+
   return {
-    valid: issues.length === 0,
+    valid: issues.every((i) => (i.severity ?? 'critical') !== 'critical'),
     issues,
     stats: {
       overlapCount,

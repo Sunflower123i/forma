@@ -3,6 +3,7 @@ import { useHouseStore } from '../store/useHouseStore';
 import type { WorkspaceView } from '../types/house';
 
 const NAV_ITEMS: Array<{ id: WorkspaceView; label: string }> = [
+  { id: 'consult', label: 'Consult' },
   { id: 'studio', label: 'Studio' },
   { id: 'plan', label: 'Plan' },
   { id: '3d', label: '3D' },

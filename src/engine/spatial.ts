@@ -22,6 +22,7 @@ export const ALLOWED_FURNITURE_BY_ROOM: Record<RoomType, FurnitureType[]> = {
   courtyard: ['plant', 'lounger'],
   pooja: [],
   walk_in: ['wardrobe'],
+  shop: [],
 };
 
 export function isFurnitureAllowedInRoom(furnitureType: FurnitureType, roomType: RoomType): boolean {
@@ -313,7 +314,7 @@ export function sanitizeLevel(level: Level, plotWidth: number, plotDepth: number
 
     const edgeKey = `${op.roomId}:${op.side}`;
     const count = edgeCounts.get(edgeKey) ?? 0;
-    const maxForEdge = op.type === 'window' ? 2 : 2;
+    const maxForEdge = edgeLen >= 16 ? 3 : 2;
     if (count >= maxForEdge) continue;
 
     const safeWidth = Math.min(op.width, Math.max(2.0, edgeLen - 0.9));

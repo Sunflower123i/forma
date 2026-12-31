@@ -357,33 +357,115 @@ export function AISidebar() {
           )}
 
           {/* Explainable Heuristic Score Card */}
-          <section className="rounded-xl bg-[#f7f7f9] border border-[#ebebef] p-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#6e6e73]">Heuristic Score</span>
-              <span className="text-[15px] font-semibold text-[#1d1d1f] tabular-nums">{lastScore.overall}<span className="text-[11px] text-[#9a9aa0]">/100</span></span>
+          <section className="rounded-xl bg-[#f7f7f9] border border-[#ebebef] p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#6e6e73]">Heuristic Score</span>
+                {lastScore.typology && (
+                  <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-white border border-[#e5e5ea] text-[#3a3a3c] truncate">
+                    {lastScore.typology.replace(/_/g, ' ')}
+                  </span>
+                )}
+              </div>
+              <span className="text-[15px] font-semibold text-[#1d1d1f] tabular-nums shrink-0">{lastScore.overall}<span className="text-[11px] text-[#9a9aa0]">/100</span></span>
             </div>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10.5px]">
-              {[
-                ['Space', lastScore.spaceUtilization ?? lastScore.packingScore],
-                ['Dims', lastScore.dimensionSuitability ?? lastScore.aspectScore],
-                ['Circ.', lastScore.circulationEfficiency ?? 0],
-                ['Privacy', lastScore.privacy ?? 0],
-                ['Adjac.', lastScore.adjacency ?? 0],
-                ['Ext. Wall', lastScore.exteriorAccess ?? 0],
-                ['Daylight', lastScore.potentialDaylight ?? lastScore.daylightScore],
-                ['Vent.', lastScore.potentialVentilation ?? lastScore.solarScore],
-              ].map(([label, val]) => (
-                <div key={label as string} className="space-y-1">
-                  <div className="flex justify-between text-[#6e6e73]">
-                    <span>{label}</span>
-                    <span className="font-mono font-medium text-[#1d1d1f]">{val}%</span>
+
+            {lastScore.typologyMetrics && lastScore.typologyMetrics.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {lastScore.typologyMetrics.map((tm) => (
+                  <span key={tm.label} className="text-[9.5px] px-1.5 py-0.5 rounded-md bg-white border border-[#e5e5ea] text-[#3a3a3c] font-mono">
+                    {tm.label}: {tm.score}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {lastScore.metrics && lastScore.metrics.length > 0 ? (
+              <div className="space-y-1.5 text-[10.5px]">
+                {lastScore.metrics.map((m) => {
+                  const statusColor =
+                    m.status === 'good' ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : m.status === 'fair' ? 'text-amber-700 bg-amber-50 border-amber-200' : 'text-red-700 bg-red-50 border-red-200';
+                  const barColor = m.status === 'good' ? 'bg-emerald-600' : m.status === 'fair' ? 'bg-amber-500' : 'bg-red-500';
+                  return (
+                    <details key={m.id} className="group rounded-lg bg-white/70 border border-[#ebebef] px-2 py-1">
+                      <summary className="cursor-pointer list-none space-y-1">
+                        <div className="flex items-center justify-between gap-1 text-[#3a3a3c]">
+                          <span className="truncate font-medium">{m.label}</span>
+                          <span className="flex items-center gap-1 shrink-0 font-mono text-[10px]">
+                            <span className="text-[#9a9aa0]">{Math.round(m.weight * 100)}%</span>
+                            <span className={`px-1 rounded border text-[9px] uppercase ${statusColor}`}>{m.status}</span>
+                            <span className="font-semibold text-[#1d1d1f]">{m.score}</span>
+                          </span>
+                        </div>
+                        <div className="h-1 rounded-full bg-[#e5e5ea] overflow-hidden">
+                          <div className={`h-full ${barColor} rounded-full transition-all duration-300`} style={{ width: `${m.score}%` }} />
+                        </div>
+                      </summary>
+                      <p className="text-[10px] text-[#6e6e73] leading-snug pt-1">{m.explanation}</p>
+                    </details>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10.5px]">
+                {[
+                  ['Space', lastScore.spaceUtilization ?? lastScore.packingScore],
+                  ['Dims', lastScore.dimensionSuitability ?? lastScore.aspectScore],
+                  ['Circ.', lastScore.circulationEfficiency ?? 0],
+                  ['Privacy', lastScore.privacy ?? 0],
+                  ['Adjac.', lastScore.adjacency ?? 0],
+                  ['Ext. Wall', lastScore.exteriorAccess ?? 0],
+                  ['Daylight', lastScore.potentialDaylight ?? lastScore.daylightScore],
+                  ['Vent.', lastScore.potentialVentilation ?? lastScore.solarScore],
+                ].map(([label, val]) => (
+                  <div key={label as string} className="space-y-1">
+                    <div className="flex justify-between text-[#6e6e73]">
+                      <span>{label}</span>
+                      <span className="font-mono font-medium text-[#1d1d1f]">{val}%</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[#e5e5ea] overflow-hidden">
+                      <div className="h-full bg-[#0071e3] rounded-full transition-all duration-300" style={{ width: `${val}%` }} />
+                    </div>
                   </div>
-                  <div className="h-1.5 rounded-full bg-[#e5e5ea] overflow-hidden">
-                    <div className="h-full bg-[#0071e3] rounded-full transition-all duration-300" style={{ width: `${val}%` }} />
+                ))}
+              </div>
+            )}
+
+            {lastScore.validationWarnings && lastScore.validationWarnings.length > 0 && (
+              <div className="rounded-lg bg-amber-50/80 border border-amber-200 px-2 py-1.5 space-y-1">
+                {lastScore.validationWarnings.map((w, idx) => (
+                  <div key={`${w.code}-${idx}`} className="text-[10px] text-amber-900 leading-snug">
+                    <span className="font-semibold">{w.code.replace(/_/g, ' ')}:</span> {w.message}
                   </div>
+                ))}
+              </div>
+            )}
+
+            {(lastScore.weightRationale || (lastScore.referenceNotes && lastScore.referenceNotes.length > 0) || (lastScore.cons && lastScore.cons.length > 0)) && (
+              <details className="rounded-lg bg-white border border-[#e5e5ea] px-2 py-1.5 text-[10px] text-[#6e6e73]">
+                <summary className="cursor-pointer font-medium text-[#3a3a3c]">
+                  Weight rationale, tradeoffs &amp; references
+                </summary>
+                <div className="pt-1.5 space-y-1.5 leading-snug">
+                  {lastScore.weightRationale && <p>{lastScore.weightRationale}</p>}
+                  {lastScore.cons && lastScore.cons.length > 0 && (
+                    <div className="space-y-0.5 text-amber-900">
+                      {lastScore.cons.map((c) => (
+                        <div key={c}>• {c}</div>
+                      ))}
+                    </div>
+                  )}
+                  {lastScore.referenceNotes && lastScore.referenceNotes.map((ref) => (
+                    <div key={ref.source} className="border-t border-[#efeff2] pt-1 space-y-0.5">
+                      <div className="font-semibold text-[#1d1d1f]">{ref.source}</div>
+                      {ref.principle && <div><span className="font-medium">Principle:</span> {ref.principle}</div>}
+                      {ref.assumption && <div><span className="font-medium">FORMA assumption:</span> {ref.assumption}</div>}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              </details>
+            )}
+
             {lastScore.disclaimer && (
               <p className="text-[9.5px] text-[#9a9aa0] leading-snug pt-0.5">
                 {lastScore.disclaimer}

@@ -373,7 +373,27 @@ function addWallWithOpenings(
       placeSeg(item.start, item.start + 0.15, 0, item.top, trimMat, t * 0.92);
       placeSeg(item.end - 0.15, item.end, 0, item.top, trimMat, t * 0.92);
       placeSeg(item.start, item.end, item.top - 0.15, item.top, trimMat, t * 0.92);
-      placeSeg(item.start + 0.16, item.end - 0.16, 0.04, item.top - 0.15, woodMat, 0.22);
+      // Respect canonical swing side & hinge direction (keeps closed door visually flush with jamb & ajar slightly when set)
+      const [inOut, hinge] = (item.op.swing ?? 'in-left').split('-') as ['in' | 'out', 'left' | 'right'];
+      const leafOffset = inOut === 'in' ? t * 0.14 : -t * 0.14;
+      const knobStart = hinge === 'left' ? item.end - 0.42 : item.start + 0.28;
+      placeSeg(item.start + 0.16, item.end - 0.16, 0.04, item.top - 0.15, woodMat, 0.22, leafOffset);
+      if (!wireMode) {
+        placeSeg(knobStart, knobStart + 0.14, 3.0, 3.25, trimMat, 0.36, leafOffset);
+      }
+    } else if (item.op.type === 'shutter') {
+      // Side guide rails and top roller hood box
+      placeSeg(item.start, item.start + 0.18, 0, item.top, trimMat, t * 0.96);
+      placeSeg(item.end - 0.18, item.end, 0, item.top, trimMat, t * 0.96);
+      const hoodBottom = Math.max(item.sill + 1.0, item.top - 0.72);
+      placeSeg(item.start, item.end, hoodBottom, item.top + 0.12, trimMat, t + 0.32);
+      // Slatted metallic roller shutter curtain (partially rolled down so shop interior remains visible)
+      const curtainBottom = item.sill + Math.max(1.5, (hoodBottom - item.sill) * 0.38);
+      const slatStep = 0.42;
+      for (let sy = curtainBottom; sy < hoodBottom - 0.08; sy += slatStep) {
+        const syTop = Math.min(hoodBottom, sy + slatStep * 0.78);
+        placeSeg(item.start + 0.16, item.end - 0.16, sy, syTop, trimMat, 0.16);
+      }
     }
     cursor = Math.max(cursor, item.end);
   }

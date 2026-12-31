@@ -237,7 +237,7 @@ export function computeHouseGeometry(model: HouseModel): HouseGeometry {
     for (const w of l.walls) {
       for (const o of w.openings) {
         if (o.opening.type === 'window') totalWindowCount++;
-        else if (o.opening.type === 'door' || o.opening.type === 'sliding_door') totalDoorCount++;
+        else if (o.opening.type === 'door' || o.opening.type === 'sliding_door' || o.opening.type === 'shutter') totalDoorCount++;
       }
     }
   }

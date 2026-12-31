@@ -2,7 +2,7 @@ export type UnitSystem = 'ft' | 'm';
 export type Currency = 'INR' | 'USD';
 export type Side = 'north' | 'south' | 'east' | 'west';
 export type FinishTier = 'basic' | 'standard' | 'premium';
-export type WorkspaceView = 'studio' | 'plan' | '3d' | 'dashboard' | 'budget' | 'materials' | 'rules' | 'export';
+export type WorkspaceView = 'consult' | 'studio' | 'plan' | '3d' | 'dashboard' | 'budget' | 'materials' | 'rules' | 'export';
 export type BottomTab = 'rooms' | 'budget' | 'rules' | 'materials' | 'variants';
 export type PlanTheme = 'dark' | 'paper';
 export type RenderMode = 'realistic' | 'clay' | 'wireframe';
@@ -24,9 +24,11 @@ export type RoomType =
   | 'utility'
   | 'courtyard'
   | 'pooja'
-  | 'walk_in';
+  | 'walk_in'
+  | 'shop';
 
-export type OpeningType = 'door' | 'window' | 'sliding_door' | 'arch';
+export type OpeningType = 'door' | 'window' | 'sliding_door' | 'arch' | 'shutter';
+export type OpeningSwing = 'in-left' | 'in-right' | 'out-left' | 'out-right';
 
 export type FurnitureType =
   | 'sofa'
@@ -63,6 +65,8 @@ export interface Room {
   isBalcony?: boolean;
   /** Override wall height (e.g., parapet wall = 3.5ft) */
   wallHeight?: number;
+  /** When true, prevents accidental move, resize, rotate, or delete in CAD editor */
+  locked?: boolean;
 }
 
 export interface Opening {
@@ -75,6 +79,8 @@ export interface Opening {
   width: number;
   height: number;
   sillHeight: number;
+  /** Door swing direction (hinge side and in/out swing relative to host room) */
+  swing?: OpeningSwing;
 }
 
 export interface FurnitureItem {

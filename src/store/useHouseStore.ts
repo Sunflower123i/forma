@@ -6,6 +6,7 @@ import { calculateBOQ } from '../engine/boq';
 import {
   DEFAULT_GENERATOR_CONFIG,
   generateOptimalPlan,
+  toLayoutScore,
   type GeneratorConfig,
   type LayoutCandidate,
   type LayoutConflict,
@@ -13,6 +14,23 @@ import {
 } from '../engine/generator';
 import { computeHouseGeometry } from '../engine/geometry';
 import { checkBuildingRules } from '../engine/rules';
+import {
+  BUILDING_TYPE_META,
+  briefToGeneratorConfig,
+  createDefaultConsultationBrief,
+  generateConsultationOptions,
+  type ConsultationBrief,
+  type ConsultationDesignOption,
+} from '../engine/consultation';
+import {
+  DEFAULT_GRID_SPACING,
+  buildDefaultOpening,
+  cycleSwing,
+  validateMultiRoomMove,
+  validateOpeningEdit,
+  validateRoomRect,
+  type Rect,
+} from '../engine/cad';
 import {
   MIN_ROOM_SIZE,
   clampRectToPlot,
@@ -33,6 +51,7 @@ import type {
   HouseGeometry,
   HouseModel,
   MaterialChoice,
+  Opening,
   OpeningType,
   PlanTheme,
   RenderMode,
@@ -45,7 +64,17 @@ import type {
   RuleIssue,
 } from '../types/house';
 
-export type EditorTool = 'select' | 'add_room' | 'add_door' | 'add_window' | 'add_sliding';
+export type EditorTool = 'select' | 'pan' | 'add_room' | 'add_door' | 'add_window' | 'add_sliding' | 'add_arch' | 'add_shutter';
+
+export interface EditorFeedback {
+  severity: 'error' | 'warning';
+  message: string;
+  suggestion?: string;
+  conflictingRoomIds: string[];
+  conflictingOpeningIds: string[];
+  targetRoomId?: string;
+  suggestedRect?: Rect;
+}
 
 interface HouseStore {
   model: HouseModel;
@@ -65,12 +94,23 @@ interface HouseStore {
   autoGenerate: boolean;
   hasChosenFacing: boolean;
 
+  // Consultation workflow state (kept separate from canonical HouseModel until selected)
+  consultationBrief: ConsultationBrief;
+  consultationStep: number;
+  consultationOptions: ConsultationDesignOption[];
+  consultationConflicts: LayoutConflict[];
+  consultationEvaluated: number;
+  consultationSeed: number;
+  selectedOptionId: string | null;
+
   // UI state
   view: WorkspaceView;
   bottomTab: BottomTab;
   bottomExpanded: boolean;
   activeLevelIndex: number;
   selectedRoomId: string | null;
+  selectedRoomIds: string[];
+  selectedOpeningId: string | null;
   editorTool: EditorTool;
   planTheme: PlanTheme;
   renderMode: RenderMode;
@@ -81,8 +121,12 @@ interface HouseStore {
   isolateFloor: boolean;
   walkthrough: boolean;
   snapEnabled: boolean;
+  gridSpacing: number;
+  snapToRooms: boolean;
+  syncStairs: boolean;
   showFurniture: boolean;
   showDimensions: boolean;
+  editorFeedback: EditorFeedback | null;
   messages: ChatMessage[];
   aiConfig: AIConfig;
   aiLoading: boolean;
@@ -94,6 +138,9 @@ interface HouseStore {
   toggleBottom: () => void;
   setActiveLevelIndex: (idx: number) => void;
   selectRoom: (id: string | null) => void;
+  toggleSelectRoom: (id: string, additive?: boolean) => void;
+  selectOpening: (id: string | null) => void;
+  clearSelection: () => void;
   setEditorTool: (tool: EditorTool) => void;
   setPlanTheme: (t: PlanTheme) => void;
   setRenderMode: (m: RenderMode) => void;
@@ -104,8 +151,13 @@ interface HouseStore {
   toggleIsolateFloor: () => void;
   toggleWalkthrough: () => void;
   toggleSnap: () => void;
+  setGridSpacing: (spacing: number) => void;
+  toggleSnapToRooms: () => void;
+  toggleSyncStairs: () => void;
   toggleFurniture: () => void;
   toggleDimensions: () => void;
+  clearEditorFeedback: () => void;
+  setEditorFeedback: (feedback: EditorFeedback | null) => void;
   clearToast: () => void;
 
   // Model mutations (push undo snapshot)
@@ -122,10 +174,19 @@ interface HouseStore {
   setFinishTier: (tier: FinishTier) => void;
   setMaterial: (category: keyof MaterialChoice, materialId: string) => void;
   updateRoom: (roomId: string, patch: Partial<Room>, pushHistory?: boolean) => void;
+  tryUpdateRoomRect: (roomId: string, rect: Rect) => boolean;
+  tryMoveSelectedRooms: (dx: number, dy: number) => boolean;
+  applySuggestedEdit: () => boolean;
+  toggleRoomLock: (roomId: string) => void;
+  setRoomsLocked: (roomIds: string[], locked: boolean) => void;
   rotateRoom: (roomId: string, cwSteps?: number) => void;
   addRoom: (type: RoomType, name: string, x: number, y: number, width: number, depth: number) => void;
   deleteRoom: (roomId: string) => void;
+  tryDeleteSelection: () => boolean;
   addOpening: (roomId: string, side: Side, type: OpeningType, offset?: number) => void;
+  tryAddOpening: (roomId: string, side: Side, type: OpeningType, offset?: number, width?: number) => boolean;
+  tryUpdateOpening: (openingId: string, patch: Partial<Omit<Opening, 'id' | 'roomId'>>, pushHistory?: boolean) => boolean;
+  flipOpeningSwing: (openingId: string, mode?: 'cycle' | 'hinge' | 'side') => boolean;
   deleteOpening: (openingId: string) => void;
   addFurniture: (roomId: string, type: FurnitureType) => void;
   rotateFurniture: (furnitureId: string, deltaDeg?: number) => void;
@@ -137,6 +198,15 @@ interface HouseStore {
   selectCandidate: (candidateId: string) => void;
   setFacingAndGenerate: (facing: Side) => void;
   toggleAutoGenerate: () => void;
+
+  // Consultation actions
+  startConsultation: (reset?: boolean) => void;
+  setConsultationStep: (step: number) => void;
+  updateConsultationBrief: (updater: (brief: ConsultationBrief) => ConsultationBrief) => void;
+  setConsultationField: (fieldPath: string, value: string | number | boolean) => void;
+  generateConsultationDesigns: (nextSeed?: boolean) => void;
+  selectConsultationOption: (optionId: string, targetView?: 'plan' | 'studio') => void;
+  clearConsultationResults: () => void;
 }
 
 function deriveAll(model: HouseModel) {
@@ -166,11 +236,21 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
   autoGenerate: true,
   hasChosenFacing: true,
 
-  view: 'studio',
+  consultationBrief: createDefaultConsultationBrief(),
+  consultationStep: 0,
+  consultationOptions: [],
+  consultationConflicts: [],
+  consultationEvaluated: 0,
+  consultationSeed: 1042,
+  selectedOptionId: null,
+
+  view: 'consult',
   bottomTab: 'rooms',
   bottomExpanded: false,
   activeLevelIndex: 0,
   selectedRoomId: null,
+  selectedRoomIds: [],
+  selectedOpeningId: null,
   editorTool: 'select',
   planTheme: 'paper',
   renderMode: 'realistic',
@@ -181,8 +261,12 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
   isolateFloor: false,
   walkthrough: false,
   snapEnabled: true,
+  gridSpacing: DEFAULT_GRID_SPACING,
+  snapToRooms: true,
+  syncStairs: false,
   showFurniture: true,
   showDimensions: true,
+  editorFeedback: null,
   aiConfig: loadAIConfig(),
   aiLoading: false,
   lastToast: null,
@@ -201,10 +285,48 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
   toggleBottom: () => set((s) => ({ bottomExpanded: !s.bottomExpanded })),
   setActiveLevelIndex: (idx) => {
     const len = get().model.levels.length;
-    set({ activeLevelIndex: Math.max(0, Math.min(len - 1, idx)), selectedRoomId: null });
+    set({
+      activeLevelIndex: Math.max(0, Math.min(len - 1, idx)),
+      selectedRoomId: null,
+      selectedRoomIds: [],
+      selectedOpeningId: null,
+      editorFeedback: null,
+    });
   },
-  selectRoom: (selectedRoomId) => set({ selectedRoomId }),
-  setEditorTool: (editorTool) => set({ editorTool }),
+  selectRoom: (selectedRoomId) =>
+    set({
+      selectedRoomId,
+      selectedRoomIds: selectedRoomId ? [selectedRoomId] : [],
+      selectedOpeningId: null,
+    }),
+  toggleSelectRoom: (id, additive = false) => {
+    if (!additive) {
+      set({ selectedRoomId: id, selectedRoomIds: [id], selectedOpeningId: null });
+      return;
+    }
+    const curr = get().selectedRoomIds;
+    const exists = curr.includes(id);
+    const nextIds = exists ? curr.filter((x) => x !== id) : [...curr, id];
+    set({
+      selectedRoomIds: nextIds,
+      selectedRoomId: nextIds[0] ?? null,
+      selectedOpeningId: null,
+    });
+  },
+  selectOpening: (selectedOpeningId) =>
+    set({
+      selectedOpeningId,
+      selectedRoomId: null,
+      selectedRoomIds: [],
+    }),
+  clearSelection: () =>
+    set({
+      selectedRoomId: null,
+      selectedRoomIds: [],
+      selectedOpeningId: null,
+      editorFeedback: null,
+    }),
+  setEditorTool: (editorTool) => set({ editorTool, editorFeedback: null }),
   setPlanTheme: (planTheme) => set({ planTheme }),
   setRenderMode: (renderMode) => set({ renderMode }),
   setUnit: (unit) => set({ unit }),
@@ -214,8 +336,13 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
   toggleIsolateFloor: () => set((s) => ({ isolateFloor: !s.isolateFloor })),
   toggleWalkthrough: () => set((s) => ({ walkthrough: !s.walkthrough })),
   toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
+  setGridSpacing: (gridSpacing) => set({ gridSpacing: Math.max(0.1, Math.min(4, gridSpacing)) }),
+  toggleSnapToRooms: () => set((s) => ({ snapToRooms: !s.snapToRooms })),
+  toggleSyncStairs: () => set((s) => ({ syncStairs: !s.syncStairs })),
   toggleFurniture: () => set((s) => ({ showFurniture: !s.showFurniture })),
   toggleDimensions: () => set((s) => ({ showDimensions: !s.showDimensions })),
+  clearEditorFeedback: () => set({ editorFeedback: null }),
+  setEditorFeedback: (editorFeedback) => set({ editorFeedback }),
   clearToast: () => set({ lastToast: null }),
 
   commitModel: (next, toast) => {
@@ -227,6 +354,7 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
       past: [...s.past.slice(-29), cloneModel(prev)],
       future: [],
       ...derived,
+      editorFeedback: null,
       lastToast: toast ?? s.lastToast,
     }));
   },
@@ -249,12 +377,20 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
     if (past.length === 0) return;
     const prev = past[past.length - 1];
     const derived = deriveAll(prev);
+    const lvlIdx = Math.min(get().activeLevelIndex, prev.levels.length - 1);
+    const lvl = prev.levels[lvlIdx];
+    const validRoomIds = get().selectedRoomIds.filter((id) => lvl?.rooms.some((r) => r.id === id));
+    const validOpId = lvl?.openings.some((o) => o.id === get().selectedOpeningId) ? get().selectedOpeningId : null;
     set({
       model: prev,
       past: past.slice(0, -1),
       future: [cloneModel(model), ...future.slice(0, 29)],
       ...derived,
-      activeLevelIndex: Math.min(get().activeLevelIndex, prev.levels.length - 1),
+      activeLevelIndex: lvlIdx,
+      selectedRoomIds: validRoomIds,
+      selectedRoomId: validRoomIds[0] ?? null,
+      selectedOpeningId: validOpId,
+      editorFeedback: null,
       lastToast: 'Undid last change',
     });
   },
@@ -264,12 +400,20 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
     if (future.length === 0) return;
     const next = future[0];
     const derived = deriveAll(next);
+    const lvlIdx = Math.min(get().activeLevelIndex, next.levels.length - 1);
+    const lvl = next.levels[lvlIdx];
+    const validRoomIds = get().selectedRoomIds.filter((id) => lvl?.rooms.some((r) => r.id === id));
+    const validOpId = lvl?.openings.some((o) => o.id === get().selectedOpeningId) ? get().selectedOpeningId : null;
     set({
       model: next,
       past: [...past, cloneModel(model)],
       future: future.slice(1),
       ...derived,
-      activeLevelIndex: Math.min(get().activeLevelIndex, next.levels.length - 1),
+      activeLevelIndex: lvlIdx,
+      selectedRoomIds: validRoomIds,
+      selectedRoomId: validRoomIds[0] ?? null,
+      selectedOpeningId: validOpId,
+      editorFeedback: null,
       lastToast: 'Redid change',
     });
   },
@@ -283,6 +427,9 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
       future: [],
       activeLevelIndex: 0,
       selectedRoomId: cloned.levels[0]?.rooms[0]?.id ?? null,
+      selectedRoomIds: cloned.levels[0]?.rooms[0]?.id ? [cloned.levels[0].rooms[0].id] : [],
+      selectedOpeningId: null,
+      editorFeedback: null,
       ...derived,
       messages: [
         {
@@ -338,6 +485,18 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
       const idx = lvl.rooms.findIndex((x) => x.id === roomId);
       if (idx === -1) continue;
       const orig = lvl.rooms[idx];
+      if (orig.locked && (patch.x !== undefined || patch.y !== undefined || patch.width !== undefined || patch.depth !== undefined)) {
+        set({
+          editorFeedback: {
+            severity: 'error',
+            message: `${orig.name} is locked. Unlock it before editing dimensions or position.`,
+            conflictingRoomIds: [orig.id],
+            conflictingOpeningIds: [],
+          },
+          lastToast: `${orig.name} is locked`,
+        });
+        return;
+      }
       const merged: Room = { ...orig, ...patch };
       const clamped = clampRectToPlot(merged, pw, pd, MIN_ROOM_SIZE);
       merged.x = clamped.x;
@@ -360,17 +519,185 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
     else get().previewModel(next);
   },
 
+  tryUpdateRoomRect: (roomId, rect) => {
+    const { model, activeLevelIndex, syncStairs } = get();
+    const levelIndex = model.levels[activeLevelIndex]?.rooms.some((r) => r.id === roomId)
+      ? activeLevelIndex
+      : model.levels.findIndex((l) => l.rooms.some((r) => r.id === roomId));
+    if (levelIndex === -1) return false;
+
+    const validation = validateRoomRect(model, levelIndex, roomId, rect, { syncStairs });
+    if (!validation.ok) {
+      const primary = validation.errors[0];
+      set({
+        editorFeedback: {
+          severity: 'error',
+          message: primary.message,
+          suggestion: primary.suggestion,
+          conflictingRoomIds: validation.conflictingRoomIds,
+          conflictingOpeningIds: primary.conflictingOpeningIds ?? [],
+          targetRoomId: roomId,
+          suggestedRect: validation.suggestedRect,
+        },
+        lastToast: primary.message,
+      });
+      return false;
+    }
+
+    const next = cloneModel(model);
+    const lvl = next.levels[levelIndex];
+    const room = lvl.rooms.find((r) => r.id === roomId);
+    if (!room) return false;
+    room.x = validation.rect.x;
+    room.y = validation.rect.y;
+    room.width = validation.rect.width;
+    room.depth = validation.rect.depth;
+
+    if (room.type === 'staircase' && syncStairs && next.levels.length > 1) {
+      for (const otherLvl of next.levels) {
+        if (otherLvl.index === levelIndex) continue;
+        const st = otherLvl.rooms.find((r) => r.type === 'staircase');
+        if (st && !st.locked) {
+          st.x = validation.rect.x;
+          st.y = validation.rect.y;
+          st.width = validation.rect.width;
+          st.depth = validation.rect.depth;
+        }
+      }
+    }
+
+    get().commitModel(next, `Updated ${room.name} (${validation.rect.width}'×${validation.rect.depth}')`);
+    if (validation.warnings.length > 0) {
+      set({
+        editorFeedback: {
+          severity: 'warning',
+          message: validation.warnings[0].message,
+          conflictingRoomIds: [],
+          conflictingOpeningIds: validation.warnings[0].conflictingOpeningIds ?? [],
+          targetRoomId: roomId,
+        },
+      });
+    }
+    return true;
+  },
+
+  tryMoveSelectedRooms: (dx, dy) => {
+    const { model, activeLevelIndex, selectedRoomIds } = get();
+    if (selectedRoomIds.length === 0) return false;
+    if (selectedRoomIds.length === 1) {
+      const r = model.levels[activeLevelIndex]?.rooms.find((x) => x.id === selectedRoomIds[0]);
+      if (!r) return false;
+      return get().tryUpdateRoomRect(r.id, {
+        x: r.x + dx,
+        y: r.y + dy,
+        width: r.width,
+        depth: r.depth,
+      });
+    }
+
+    const res = validateMultiRoomMove(model, activeLevelIndex, selectedRoomIds, dx, dy);
+    if (!res.ok) {
+      const primary = res.errors[0];
+      set({
+        editorFeedback: {
+          severity: 'error',
+          message: primary.message,
+          suggestion: primary.suggestion,
+          conflictingRoomIds: res.conflictingRoomIds,
+          conflictingOpeningIds: [],
+        },
+        lastToast: primary.message,
+      });
+      return false;
+    }
+
+    const next = cloneModel(model);
+    const lvl = next.levels[activeLevelIndex];
+    for (const r of lvl.rooms) {
+      const nr = res.nextRects[r.id];
+      if (nr) {
+        r.x = nr.x;
+        r.y = nr.y;
+      }
+    }
+    get().commitModel(next, `Moved ${selectedRoomIds.length} rooms`);
+    return true;
+  },
+
+  applySuggestedEdit: () => {
+    const fb = get().editorFeedback;
+    if (!fb?.targetRoomId || !fb.suggestedRect) return false;
+    return get().tryUpdateRoomRect(fb.targetRoomId, fb.suggestedRect);
+  },
+
+  toggleRoomLock: (roomId) => {
+    const next = cloneModel(get().model);
+    for (const lvl of next.levels) {
+      const r = lvl.rooms.find((x) => x.id === roomId);
+      if (r) {
+        r.locked = !r.locked;
+        get().commitModel(next, r.locked ? `Locked ${r.name}` : `Unlocked ${r.name}`);
+        return;
+      }
+    }
+  },
+
+  setRoomsLocked: (roomIds, locked) => {
+    if (roomIds.length === 0) return;
+    const idSet = new Set(roomIds);
+    const next = cloneModel(get().model);
+    let count = 0;
+    for (const lvl of next.levels) {
+      for (const r of lvl.rooms) {
+        if (idSet.has(r.id) && Boolean(r.locked) !== locked) {
+          r.locked = locked;
+          count++;
+        }
+      }
+    }
+    if (count > 0) {
+      get().commitModel(next, `${locked ? 'Locked' : 'Unlocked'} ${count} room${count > 1 ? 's' : ''}`);
+    }
+  },
+
   rotateRoom: (roomId, cwSteps = 1) => {
     const curr = cloneModel(get().model);
     const lvlIdx = curr.levels.findIndex((l) => l.rooms.some((r) => r.id === roomId));
     if (lvlIdx === -1) return;
+    const target = curr.levels[lvlIdx].rooms.find((x) => x.id === roomId);
+    if (target?.locked) {
+      set({
+        editorFeedback: {
+          severity: 'error',
+          message: `${target.name} is locked. Unlock it before rotating.`,
+          conflictingRoomIds: [target.id],
+          conflictingOpeningIds: [],
+        },
+        lastToast: `${target.name} is locked`,
+      });
+      return;
+    }
     const res = rotateRoomAroundCenter(curr.levels[lvlIdx], roomId, curr.plot.width, curr.plot.depth, cwSteps);
     if (res.ok) {
       curr.levels[lvlIdx] = res.level;
       get().commitModel(curr, `Rotated room ${(cwSteps * 90) % 360}°`);
       return;
     }
-    // If rotation collides in a tightly packed floor plan, swap W/D and reflow neighbors cleanly!
+    // Check if rotation collides with any locked room before reflowing
+    const hasLocked = curr.levels[lvlIdx].rooms.some((r) => r.id !== roomId && r.locked);
+    if (hasLocked) {
+      set({
+        editorFeedback: {
+          severity: 'error',
+          message: res.reason ?? 'Cannot rotate room due to locked neighbors.',
+          conflictingRoomIds: [],
+          conflictingOpeningIds: [],
+        },
+        lastToast: res.reason ?? 'Rotation blocked',
+      });
+      return;
+    }
+    // Safe fallback only when no locked rooms block: swap W/D and validate
     const lvl = curr.levels[lvlIdx];
     const r = lvl.rooms.find((x) => x.id === roomId);
     if (!r) return;
@@ -410,78 +737,193 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
       wallHeight: type === 'balcony' || type === 'terrace' || type === 'courtyard' ? 3.5 : undefined,
     });
     get().commitModel(next, `Added ${name} (${slot.width}'×${slot.depth}')`);
-    set({ selectedRoomId: id, editorTool: 'select' });
+    set({ selectedRoomId: id, selectedRoomIds: [id], selectedOpeningId: null, editorTool: 'select' });
   },
 
   deleteRoom: (roomId) => {
     const next = cloneModel(get().model);
     for (const lvl of next.levels) {
-      const exists = lvl.rooms.some((r) => r.id === roomId);
-      if (exists && lvl.rooms.length > 1) {
+      const target = lvl.rooms.find((r) => r.id === roomId);
+      if (!target) continue;
+      if (target.locked) {
+        set({
+          editorFeedback: {
+            severity: 'error',
+            message: `${target.name} is locked. Unlock it before deleting.`,
+            conflictingRoomIds: [target.id],
+            conflictingOpeningIds: [],
+          },
+          lastToast: `${target.name} is locked`,
+        });
+        return;
+      }
+      if (lvl.rooms.length > 1) {
         lvl.rooms = lvl.rooms.filter((r) => r.id !== roomId);
         lvl.openings = lvl.openings.filter((o) => o.roomId !== roomId);
         lvl.furniture = lvl.furniture.filter((f) => f.roomId !== roomId);
-        get().commitModel(next, 'Removed room & updated BOQ');
-        set({ selectedRoomId: null });
+        get().commitModel(next, `Removed ${target.name} & updated BOQ`);
+        const remaining = get().selectedRoomIds.filter((id) => id !== roomId);
+        set({ selectedRoomIds: remaining, selectedRoomId: remaining[0] ?? null });
         return;
       }
     }
   },
 
+  tryDeleteSelection: () => {
+    const { selectedOpeningId, selectedRoomIds, model, activeLevelIndex } = get();
+    if (selectedOpeningId) {
+      get().deleteOpening(selectedOpeningId);
+      set({ selectedOpeningId: null });
+      return true;
+    }
+    if (selectedRoomIds.length === 0) return false;
+    const next = cloneModel(model);
+    const lvl = next.levels[activeLevelIndex];
+    if (!lvl) return false;
+    const locked = lvl.rooms.filter((r) => selectedRoomIds.includes(r.id) && r.locked);
+    if (locked.length > 0) {
+      set({
+        editorFeedback: {
+          severity: 'error',
+          message: `${locked.map((r) => r.name).join(', ')} locked — unlock before deleting.`,
+          conflictingRoomIds: locked.map((r) => r.id),
+          conflictingOpeningIds: [],
+        },
+        lastToast: 'Unlock room before deleting',
+      });
+      return false;
+    }
+    const delSet = new Set(selectedRoomIds);
+    if (lvl.rooms.length - delSet.size < 1) {
+      set({
+        editorFeedback: {
+          severity: 'error',
+          message: 'Cannot delete the last remaining room on a floor.',
+          conflictingRoomIds: [],
+          conflictingOpeningIds: [],
+        },
+        lastToast: 'Floor must keep at least 1 room',
+      });
+      return false;
+    }
+    lvl.rooms = lvl.rooms.filter((r) => !delSet.has(r.id));
+    lvl.openings = lvl.openings.filter((o) => !delSet.has(o.roomId));
+    lvl.furniture = lvl.furniture.filter((f) => !delSet.has(f.roomId));
+    get().commitModel(next, `Removed ${delSet.size} room${delSet.size > 1 ? 's' : ''} & updated BOQ`);
+    set({ selectedRoomIds: [], selectedRoomId: null });
+    return true;
+  },
+
   addOpening: (roomId, side, type, offset = 0.5) => {
+    get().tryAddOpening(roomId, side, type, offset);
+  },
+
+  tryAddOpening: (roomId, side, type, offset = 0.5, width) => {
     const next = cloneModel(get().model);
     const lvl = next.levels[get().activeLevelIndex];
-    if (!lvl) return;
+    if (!lvl) return false;
     const room = lvl.rooms.find((r) => r.id === roomId);
-    if (!room) return;
-    if (room.openToSky || room.isBalcony) {
-      set({ lastToast: 'Open zones do not accept enclosed doors/windows' });
-      return;
-    }
-    const edgeLen = side === 'north' || side === 'south' ? room.width : room.depth;
-    if (edgeLen < 3.2) {
-      set({ lastToast: 'Wall is too short for an opening' });
-      return;
-    }
-    const existingOnEdge = lvl.openings.filter((o) => o.roomId === roomId && o.side === side);
-    if (existingOnEdge.length >= 2) {
-      set({ lastToast: `Maximum 2 openings allowed on ${room.name} ${side} wall` });
-      return;
-    }
-    const width =
-      type === 'sliding_door'
-        ? Math.min(8, Math.max(4, Math.min(edgeLen - 1.2, edgeLen * 0.55)))
-        : type === 'window'
-        ? Math.min(5.5, Math.max(2.4, Math.min(edgeLen - 1.2, edgeLen * 0.45)))
-        : Math.min(3.4, Math.max(2.6, Math.min(edgeLen - 1.2, edgeLen * 0.35)));
+    if (!room) return false;
 
-    const minOff = Math.min(0.45, (width / 2 + 0.35) / edgeLen);
-    const safeOffset = Math.max(minOff, Math.min(1 - minOff, offset));
-    const candidate = { roomId, side, offset: safeOffset, width: +width.toFixed(1) };
-    if (openingOverlapsExisting(candidate, room, lvl.openings, 0.3)) {
-      set({ lastToast: 'Opening overlaps an existing door/window on this wall' });
-      return;
-    }
-
-    lvl.openings.push({
-      id: uid('op'),
-      type,
-      roomId,
-      side,
-      offset: +safeOffset.toFixed(3),
-      width: +width.toFixed(1),
-      height: type === 'window' ? 5 : type === 'sliding_door' ? 8 : 7.5,
-      sillHeight: type === 'window' ? 2.5 : 0,
+    const draft = buildDefaultOpening(uid('op'), room, side, type, offset, width);
+    const check = validateOpeningEdit(lvl, {
+      roomId: draft.roomId,
+      side: draft.side,
+      type: draft.type,
+      offset: draft.offset,
+      width: draft.width,
+      height: draft.height,
+      sillHeight: draft.sillHeight,
+      swing: draft.swing,
     });
-    get().commitModel(next, `Added ${type.replace('_', ' ')} on ${side} wall`);
+
+    if (!check.ok) {
+      const primary = check.errors[0];
+      set({
+        editorFeedback: {
+          severity: 'error',
+          message: primary.message,
+          suggestion: primary.suggestion,
+          conflictingRoomIds: check.conflictingRoomIds,
+          conflictingOpeningIds: check.conflictingOpeningIds,
+        },
+        lastToast: primary.message,
+      });
+      return false;
+    }
+
+    lvl.openings.push(draft);
+    get().commitModel(next, `Added ${type.replace('_', ' ')} (${draft.width}'×${draft.height}') on ${room.name} ${side}`);
+    set({ selectedOpeningId: draft.id, selectedRoomId: null, selectedRoomIds: [] });
+    return true;
+  },
+
+  tryUpdateOpening: (openingId, patch, pushHistory = true) => {
+    const next = cloneModel(get().model);
+    let targetLvlIdx = -1;
+    let targetIdx = -1;
+    for (let li = 0; li < next.levels.length; li++) {
+      const oi = next.levels[li].openings.findIndex((o) => o.id === openingId);
+      if (oi !== -1) {
+        targetLvlIdx = li;
+        targetIdx = oi;
+        break;
+      }
+    }
+    if (targetLvlIdx === -1) return false;
+
+    const lvl = next.levels[targetLvlIdx];
+    const orig = lvl.openings[targetIdx];
+    const merged: Opening = { ...orig, ...patch };
+    if (merged.type !== 'door') merged.swing = undefined;
+    else if (!merged.swing) merged.swing = orig.swing ?? 'in-left';
+
+    const check = validateOpeningEdit(lvl, merged);
+    if (!check.ok) {
+      const primary = check.errors[0];
+      set({
+        editorFeedback: {
+          severity: 'error',
+          message: primary.message,
+          suggestion: primary.suggestion,
+          conflictingRoomIds: check.conflictingRoomIds,
+          conflictingOpeningIds: check.conflictingOpeningIds,
+        },
+        lastToast: primary.message,
+      });
+      return false;
+    }
+
+    lvl.openings[targetIdx] = merged;
+    if (pushHistory) get().commitModel(next, `Updated ${merged.type.replace('_', ' ')}`);
+    else get().previewModel(next);
+    return true;
+  },
+
+  flipOpeningSwing: (openingId, mode = 'cycle') => {
+    const { model } = get();
+    for (const lvl of model.levels) {
+      const op = lvl.openings.find((o) => o.id === openingId);
+      if (!op || op.type !== 'door') continue;
+      const nextSwing = cycleSwing(op.swing, mode);
+      return get().tryUpdateOpening(openingId, { swing: nextSwing }, true);
+    }
+    return false;
   },
 
   deleteOpening: (openingId) => {
     const next = cloneModel(get().model);
+    let removed = false;
     for (const lvl of next.levels) {
+      const before = lvl.openings.length;
       lvl.openings = lvl.openings.filter((o) => o.id !== openingId);
+      if (lvl.openings.length !== before) removed = true;
     }
+    if (!removed) return;
     get().commitModel(next, 'Removed opening');
+    if (get().selectedOpeningId === openingId) {
+      set({ selectedOpeningId: null });
+    }
   },
 
   addFurniture: (roomId, type) => {
@@ -708,25 +1150,7 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
       past: [...state.past.slice(-29), prev],
       future: [],
       selectedCandidateId: candidate.id,
-      lastScore: {
-        overall: s.overall,
-        aspectScore: s.aspectScore,
-        packingScore: s.packingScore,
-        solarScore: s.solarScore,
-        daylightScore: s.daylightScore,
-        candidatesEvaluated: state.lastScore.candidatesEvaluated,
-        algorithm: state.lastScore.algorithm,
-        spaceUtilization: s.spaceUtilization,
-        dimensionSuitability: s.dimensionSuitability,
-        circulationEfficiency: s.circulationEfficiency,
-        privacy: s.privacy,
-        adjacency: s.adjacency,
-        exteriorAccess: s.exteriorAccess,
-        potentialDaylight: s.potentialDaylight,
-        potentialVentilation: s.potentialVentilation,
-        explanation: s.explanation,
-        disclaimer: s.disclaimer,
-      },
+      lastScore: toLayoutScore(candidate, state.lastScore.candidatesEvaluated, state.lastScore.algorithm),
       ...derived,
       activeLevelIndex: Math.min(state.activeLevelIndex, next.levels.length - 1),
       selectedRoomId: null,
@@ -769,4 +1193,111 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
   },
 
   toggleAutoGenerate: () => set((s) => ({ autoGenerate: !s.autoGenerate })),
+
+  startConsultation: (reset = false) =>
+    set((s) => ({
+      view: 'consult',
+      consultationStep: 0,
+      consultationBrief: reset ? createDefaultConsultationBrief() : s.consultationBrief,
+      consultationOptions: reset ? [] : s.consultationOptions,
+      consultationConflicts: reset ? [] : s.consultationConflicts,
+      selectedOptionId: reset ? null : s.selectedOptionId,
+    })),
+
+  setConsultationStep: (step) =>
+    set({ consultationStep: Math.max(0, Math.min(7, step)) }),
+
+  updateConsultationBrief: (updater) =>
+    set((s) => {
+      const next = updater(structuredClone(s.consultationBrief));
+      // Keep dependent flags coherent without discarding unrelated answers
+      if (next.building.type === 'single_floor') next.building.floors = 1;
+      if (next.building.type === 'three_floor') next.building.floors = 3;
+      if (next.building.floors === 1) next.rooms.masterFloor = 'ground';
+      next.rooms.parking = next.parking.needCarParking;
+      return { consultationBrief: next };
+    }),
+
+  setConsultationField: (fieldPath, value) => {
+    get().updateConsultationBrief((brief) => {
+      const [section, key] = fieldPath.split('.') as [keyof ConsultationBrief, string];
+      if (!section || !key || !(section in brief)) return brief;
+      const target = brief[section] as Record<string, unknown>;
+      if (key in target) {
+        if (typeof target[key] === 'boolean') target[key] = value === true || value === 'true';
+        else if (typeof target[key] === 'number') target[key] = Number(value);
+        else target[key] = value;
+      }
+      if (section === 'rooms' && key === 'parking') {
+        brief.parking.needCarParking = Boolean(target[key]);
+      } else if (section === 'parking' && key === 'needCarParking') {
+        brief.rooms.parking = Boolean(target[key]);
+      }
+      if (section === 'building' && key === 'type') {
+        const meta = BUILDING_TYPE_META[value as ConsultationBrief['building']['type']];
+        if (meta) brief.building.floors = meta.defaultFloors;
+      }
+      return brief;
+    });
+  },
+
+  generateConsultationDesigns: (nextSeed = false) => {
+    const seed = nextSeed ? get().consultationSeed + 131 : get().consultationSeed;
+    const res = generateConsultationOptions(get().consultationBrief, seed);
+    set({
+      consultationSeed: seed,
+      consultationOptions: res.options,
+      consultationConflicts: res.conflicts,
+      consultationEvaluated: res.evaluatedCount,
+      selectedOptionId: res.options[0]?.id ?? null,
+      lastToast: res.ok
+        ? `Generated ${res.options.length} personalized design alternative${res.options.length > 1 ? 's' : ''}`
+        : res.conflicts[0]?.title ?? 'Adjust requirements to generate valid designs',
+    });
+  },
+
+  selectConsultationOption: (optionId, targetView = 'studio') => {
+    const { consultationOptions, consultationBrief, consultationSeed } = get();
+    const opt = consultationOptions.find((o) => o.id === optionId);
+    if (!opt) return;
+    const chosen = cloneModel(opt.candidate.model);
+    const derived = deriveAll(chosen);
+    const nextCfg = briefToGeneratorConfig(consultationBrief, { seed: consultationSeed });
+
+    set({
+      model: chosen,
+      past: [],
+      future: [],
+      ...derived,
+      genConfig: nextCfg,
+      candidates: consultationOptions.map((o) => o.candidate),
+      selectedCandidateId: opt.candidate.id,
+      selectedOptionId: opt.id,
+      lastScore: toLayoutScore(
+        opt.candidate,
+        get().consultationEvaluated,
+        'Constraint-Based Multi-Archetype Core Solver + Consultation Brief'
+      ),
+      activeLevelIndex: 0,
+      selectedRoomId: null,
+      selectedRoomIds: [],
+      selectedOpeningId: null,
+      editorFeedback: null,
+      hasChosenFacing: true,
+      view: targetView,
+      lastToast: `Opened ${opt.title} in ${targetView === 'plan' ? '2D CAD Editor' : 'Studio'}`,
+      messages: [
+        {
+          id: uid('msg'),
+          role: 'assistant',
+          text: `Loaded ${opt.title} (${opt.focusTag}) tailored from your consultation brief: ${opt.whyRecommended}`,
+          changes: opt.designDecisions,
+          timestamp: Date.now(),
+        },
+      ],
+    });
+  },
+
+  clearConsultationResults: () =>
+    set({ consultationOptions: [], consultationConflicts: [], selectedOptionId: null }),
 }));
