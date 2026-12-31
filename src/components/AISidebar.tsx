@@ -12,10 +12,14 @@ export function AISidebar() {
     geometry,
     genConfig,
     lastScore,
+    candidates,
+    selectedCandidateId,
+    layoutConflicts,
     autoGenerate,
     toggleAutoGenerate,
     updateGeneratorConfig,
     generateLayout,
+    selectCandidate,
     setFacingAndGenerate,
     messages,
     aiConfig,
@@ -243,8 +247,9 @@ export function AISidebar() {
                 ['includeTheatre', 'Theatre'],
                 ['includeBalcony', 'Balcony'],
                 ['includePooja', 'Sanctuary'],
+                ['includeUtility', 'Utility'],
               ] as const).map(([key, label]) => {
-                const on = genConfig[key];
+                const on = Boolean(genConfig[key]);
                 return (
                   <label
                     key={key}
@@ -292,18 +297,81 @@ export function AISidebar() {
             </div>
           </section>
 
-          {/* Clean Score Card */}
+          {/* Constraint Conflicts / Warnings */}
+          {layoutConflicts.length > 0 && (
+            <section className="space-y-1.5">
+              {layoutConflicts.map((c, idx) => (
+                <div
+                  key={`${c.code}-${idx}`}
+                  className={`rounded-xl border p-2.5 text-[11px] space-y-0.5 ${
+                    c.severity === 'error'
+                      ? 'bg-rose-50 border-rose-200 text-rose-900'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  <div className="font-semibold">{c.title}</div>
+                  <div className="opacity-85 leading-snug">{c.detail}</div>
+                  <div className="font-mono text-[10px] opacity-80 pt-0.5">{c.suggestion}</div>
+                </div>
+              ))}
+            </section>
+          )}
+
+          {/* Candidate Alternatives Comparison */}
+          {candidates.length > 1 && (
+            <section className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#6e6e73]">
+                  Alternatives ({candidates.length})
+                </h3>
+              </div>
+              <div className="space-y-1">
+                {candidates.slice(0, 4).map((cand) => {
+                  const active = cand.id === selectedCandidateId;
+                  return (
+                    <button
+                      key={cand.id}
+                      onClick={() => selectCandidate(cand.id)}
+                      className={`w-full text-left rounded-lg border px-2.5 py-1.5 transition ${
+                        active
+                          ? 'border-[#0071e3] bg-[#0071e3]/[0.06]'
+                          : 'border-[#e5e5ea] bg-white hover:border-[#aeaeb2]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#1d1d1f] truncate">
+                          {cand.variantLabel}
+                        </span>
+                        <span className="text-[10.5px] font-mono font-semibold text-[#0071e3] tabular-nums shrink-0">
+                          {cand.score.overall}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-[#6e6e73] truncate mt-0.5">
+                        {cand.score.explanation}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Explainable Heuristic Score Card */}
           <section className="rounded-xl bg-[#f7f7f9] border border-[#ebebef] p-3 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#6e6e73]">Plan Score</span>
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#6e6e73]">Heuristic Score</span>
               <span className="text-[15px] font-semibold text-[#1d1d1f] tabular-nums">{lastScore.overall}<span className="text-[11px] text-[#9a9aa0]">/100</span></span>
             </div>
             <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10.5px]">
               {[
-                ['Aspect', lastScore.aspectScore],
-                ['Packing', lastScore.packingScore],
-                ['Solar', lastScore.solarScore],
-                ['Daylight', lastScore.daylightScore],
+                ['Space', lastScore.spaceUtilization ?? lastScore.packingScore],
+                ['Dims', lastScore.dimensionSuitability ?? lastScore.aspectScore],
+                ['Circ.', lastScore.circulationEfficiency ?? 0],
+                ['Privacy', lastScore.privacy ?? 0],
+                ['Adjac.', lastScore.adjacency ?? 0],
+                ['Ext. Wall', lastScore.exteriorAccess ?? 0],
+                ['Daylight', lastScore.potentialDaylight ?? lastScore.daylightScore],
+                ['Vent.', lastScore.potentialVentilation ?? lastScore.solarScore],
               ].map(([label, val]) => (
                 <div key={label as string} className="space-y-1">
                   <div className="flex justify-between text-[#6e6e73]">
@@ -316,6 +384,11 @@ export function AISidebar() {
                 </div>
               ))}
             </div>
+            {lastScore.disclaimer && (
+              <p className="text-[9.5px] text-[#9a9aa0] leading-snug pt-0.5">
+                {lastScore.disclaimer}
+              </p>
+            )}
           </section>
         </div>
       )}

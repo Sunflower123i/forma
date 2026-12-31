@@ -13,6 +13,139 @@ import { getProceduralTexture } from './textures3d';
 const WIRE_WALL_MAT = new THREE.LineBasicMaterial({ color: '#cbd5e1', transparent: true, opacity: 0.92 });
 const WIRE_GLASS_MAT = new THREE.LineBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.9 });
 const WIRE_SLAB_MAT = new THREE.LineBasicMaterial({ color: '#64748b', transparent: true, opacity: 0.7 });
+const SHARED_WIRE_MATS = new Set<THREE.Material>([WIRE_WALL_MAT, WIRE_GLASS_MAT, WIRE_SLAB_MAT]);
+
+const INTER_FLOOR_STEP = 0.9;
+const GROUND_FLOOR_SLAB_THICK = 0.75;
+const UPPER_FLOOR_SLAB_THICK = 0.35;
+const CEILING_SLAB_THICK = 0.42;
+const CEILING_TRIM_THICK = INTER_FLOOR_STEP - UPPER_FLOOR_SLAB_THICK - CEILING_SLAB_THICK; // 0.13 ft
+const ROOF_SOFFIT_THICK = 0.08;
+const ROOF_SLAB_THICK = 0.76;
+const ROOF_CAP_THICK = 0.16;
+const ROOF_TOTAL_TOP = ROOF_SOFFIT_THICK + ROOF_SLAB_THICK + ROOF_CAP_THICK; // 1.00 ft
+
+/**
+ * Disposes all dynamically allocated geometries (incl. EdgesGeometry) and materials
+ * inside a group. Skips module-level shared wireframe materials and never disposes
+ * textures cached in textures3d.ts.
+ */
+function disposeGroupContents(group: THREE.Object3D) {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+
+  group.traverse((obj) => {
+    const renderable = obj as THREE.Mesh | THREE.LineSegments;
+    if (renderable.geometry instanceof THREE.BufferGeometry) {
+      geometries.add(renderable.geometry);
+    }
+    const mat = renderable.material;
+    if (Array.isArray(mat)) {
+      for (const m of mat) {
+        if (m instanceof THREE.Material && !SHARED_WIRE_MATS.has(m)) materials.add(m);
+      }
+    } else if (mat instanceof THREE.Material && !SHARED_WIRE_MATS.has(mat)) {
+      materials.add(mat);
+    }
+  });
+
+  for (const geo of geometries) geo.dispose();
+  for (const mat of materials) mat.dispose();
+  group.clear();
+}
+
+interface SlabRect {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+}
+
+/**
+ * Computes a disjoint rectilinear union of enclosed room footprints expanded by `overhang`,
+ * excluding any open-to-sky courtyard voids. Eliminates coplanar slab overlaps (Z-fighting)
+ * while preserving exterior eaves and courtyard cutouts.
+ */
+function mergeSlabRects(rooms: Room[], voids: Room[], overhang: number): SlabRect[] {
+  if (rooms.length === 0) return [];
+  const included = rooms.map((r) => ({
+    x1: r.x - overhang,
+    y1: r.y - overhang,
+    x2: r.x + r.width + overhang,
+    y2: r.y + r.depth + overhang,
+  }));
+  const excluded = voids.map((r) => ({
+    x1: r.x,
+    y1: r.y,
+    x2: r.x + r.width,
+    y2: r.y + r.depth,
+  }));
+
+  const uniqueSorted = (vals: number[]) => {
+    const sorted = vals.sort((a, b) => a - b);
+    const out: number[] = [];
+    for (const v of sorted) {
+      if (out.length === 0 || v - out[out.length - 1] > 0.001) out.push(v);
+    }
+    return out;
+  };
+
+  const xs = uniqueSorted([...included.flatMap((r) => [r.x1, r.x2]), ...excluded.flatMap((r) => [r.x1, r.x2])]);
+  const ys = uniqueSorted([...included.flatMap((r) => [r.y1, r.y2]), ...excluded.flatMap((r) => [r.y1, r.y2])]);
+
+  type Strip = { x1: number; y1: number; x2: number; y2: number };
+  const active = new Map<string, Strip>();
+  const finished: Strip[] = [];
+
+  for (let iy = 0; iy < ys.length - 1; iy++) {
+    const y1 = ys[iy];
+    const y2 = ys[iy + 1];
+    if (y2 - y1 <= 0.01) continue;
+    const my = (y1 + y2) / 2;
+
+    const rowStrips: Array<{ x1: number; x2: number }> = [];
+    let runStart: number | null = null;
+    let runEnd = 0;
+
+    for (let ix = 0; ix < xs.length - 1; ix++) {
+      const x1 = xs[ix];
+      const x2 = xs[ix + 1];
+      if (x2 - x1 <= 0.01) continue;
+      const mx = (x1 + x2) / 2;
+      const isFilled =
+        included.some((rc) => mx > rc.x1 && mx < rc.x2 && my > rc.y1 && my < rc.y2) &&
+        !excluded.some((rc) => mx > rc.x1 && mx < rc.x2 && my > rc.y1 && my < rc.y2);
+
+      if (isFilled) {
+        if (runStart === null) runStart = x1;
+        runEnd = x2;
+      } else if (runStart !== null) {
+        rowStrips.push({ x1: runStart, x2: runEnd });
+        runStart = null;
+      }
+    }
+    if (runStart !== null) rowStrips.push({ x1: runStart, x2: runEnd });
+
+    const nextActive = new Map<string, Strip>();
+    for (const seg of rowStrips) {
+      const key = `${seg.x1.toFixed(3)}:${seg.x2.toFixed(3)}`;
+      const prev = active.get(key);
+      if (prev) {
+        prev.y2 = y2;
+        nextActive.set(key, prev);
+        active.delete(key);
+      } else {
+        nextActive.set(key, { x1: seg.x1, y1, x2: seg.x2, y2 });
+      }
+    }
+    for (const done of active.values()) finished.push(done);
+    active.clear();
+    for (const [k, v] of nextActive) active.set(k, v);
+  }
+  for (const done of active.values()) finished.push(done);
+
+  return finished.map((s) => ({ x: s.x1, z: s.y1, w: s.x2 - s.x1, d: s.y2 - s.y1 }));
+}
 
 function makePBR(
   specId: string,
@@ -355,6 +488,8 @@ export function HouseViewer3D() {
   const controlsRef = useRef<OrbitControls | null>(null);
   const skyMeshRef = useRef<THREE.Mesh | null>(null);
   const groundMeshRef = useRef<THREE.Mesh | null>(null);
+  const interiorLightsRef = useRef<THREE.PointLight[]>([]);
+  const sunHourRef = useRef<number>(15.25);
   const [webglFailed, setWebglFailed] = useState(false);
 
   const {
@@ -373,6 +508,7 @@ export function HouseViewer3D() {
     toggleWalkthrough,
     showFurniture,
   } = useHouseStore();
+  sunHourRef.current = sunHour;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -499,6 +635,12 @@ export function HouseViewer3D() {
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      interiorLightsRef.current = [];
+      disposeGroupContents(group);
+      sky.geometry.dispose();
+      (sky.material as THREE.Material).dispose();
+      ground.geometry.dispose();
+      (ground.material as THREE.Material).dispose();
       controls.dispose();
       envTex?.dispose();
       pmrem?.dispose();
@@ -533,8 +675,12 @@ export function HouseViewer3D() {
     if (wireMode) {
       scene.background = new THREE.Color('#0b111c');
       scene.fog = null;
+      for (const light of interiorLightsRef.current) light.intensity = 0;
       return;
     }
+
+    const glowIntensity = sunHour >= 17.8 ? 26 : 0;
+    for (const light of interiorLightsRef.current) light.intensity = glowIntensity;
 
     if (isDusk) {
       sun.intensity = 0.55;
@@ -581,7 +727,8 @@ export function HouseViewer3D() {
     const group = modelGroupRef.current;
     const scene = sceneRef.current;
     if (!group || !scene) return;
-    while (group.children.length > 0) group.remove(group.children[0]);
+    interiorLightsRef.current = [];
+    disposeGroupContents(group);
 
     const wireMode = renderMode === 'wireframe';
     if (skyMeshRef.current) skyMeshRef.current.visible = !wireMode;
@@ -703,7 +850,7 @@ export function HouseViewer3D() {
       }
     }
 
-    let currentElevation = 0.75;
+    let currentElevation = GROUND_FLOOR_SLAB_THICK;
 
     const gBbox = geometry.levels[0]?.bbox;
     if (gBbox) {
@@ -713,46 +860,59 @@ export function HouseViewer3D() {
       addBox(offsetGroup, gw - 0.6, 0.24, gd - 0.6, gBbox.minX + (gBbox.maxX - gBbox.minX) / 2, 0.16, gBbox.minY + (gBbox.maxY - gBbox.minY) / 2, trimMat);
     }
 
+    const wireWallFillMat = wireMode
+      ? new THREE.MeshBasicMaterial({
+          color: '#0e1726',
+          transparent: true,
+          opacity: 0.72,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        })
+      : null;
+    const wireRoofFillMat = wireMode
+      ? new THREE.MeshBasicMaterial({
+          color: '#0e1726',
+          transparent: true,
+          opacity: 0.55,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        })
+      : null;
+
     geometry.levels.forEach((lg, idx) => {
       if (isolateFloor && idx !== activeLevelIndex) {
-        currentElevation += lg.level.ceilingHeight + 0.9;
+        currentElevation += lg.level.ceilingHeight + INTER_FLOOR_STEP;
         return;
       }
 
       const lvl = lg.level;
-      const slabThick = 0.75;
-
-      const wireWallFillMat = new THREE.MeshBasicMaterial({
-        color: '#0e1726',
-        transparent: true,
-        opacity: 0.72,
-        polygonOffset: true,
-        polygonOffsetFactor: 1,
-        polygonOffsetUnits: 1,
-      });
+      const slabThick = idx === 0 ? GROUND_FLOOR_SLAB_THICK : UPPER_FLOOR_SLAB_THICK;
 
       for (const r of lvl.rooms) {
         if (r.openToSky && idx > 0) continue;
-        const mat = wireMode
+        const mat = wireWallFillMat
           ? wireWallFillMat
           : r.isBalcony || r.type === 'balcony' || r.type === 'terrace' || r.type === 'courtyard'
           ? r.openToSky ? lawnMat : deckMat
           : r.type === 'garage' ? stonePlinthMat : flrMat;
         addBox(offsetGroup, r.width, slabThick, r.depth, r.x + r.width / 2, currentElevation - slabThick / 2, r.y + r.depth / 2, mat, true, true, wireMode, WIRE_SLAB_MAT);
 
-        if (!wireMode && sunHour >= 17.8 && idx === 0 && (r.type === 'living' || r.type === 'dining' || r.type === 'foyer')) {
-          const glow = new THREE.PointLight('#ffd89c', 26, 36, 2);
+        if (!wireMode && idx === 0 && (r.type === 'living' || r.type === 'dining' || r.type === 'foyer')) {
+          const glow = new THREE.PointLight('#ffd89c', sunHourRef.current >= 17.8 ? 26 : 0, 36, 2);
           glow.position.set(r.x + r.width / 2, currentElevation + lvl.ceilingHeight * 0.72, r.y + r.depth / 2);
           offsetGroup.add(glow);
+          interiorLightsRef.current.push(glow);
         }
       }
 
       for (const w of lg.walls) {
-        const gMat = wireMode
+        const gMat = wireWallFillMat
           ? wireWallFillMat
-          : idx === 0 && w.isExterior ? stonePlinthMat : w.isExterior ? whiteMat : intWallMat;
-        const frameMat = wireMode ? wireWallFillMat : trimMat;
-        addWallWithOpenings(offsetGroup, w, currentElevation, gMat, frameMat, glassMat, wireMode ? wireWallFillMat : woodMat, curtainMat, wireMode);
+          : w.isExterior ? extWallMat : intWallMat;
+        const frameMat = wireWallFillMat ?? trimMat;
+        addWallWithOpenings(offsetGroup, w, currentElevation, gMat, frameMat, glassMat, wireWallFillMat ?? woodMat, curtainMat, wireMode);
       }
 
     // Projecting corporate concrete canopy on Ground Floor road side
@@ -794,49 +954,99 @@ export function HouseViewer3D() {
       const isTop = idx === geometry.levels.length - 1;
       if (showRoof || !isTop) {
         const roofY = currentElevation + lvl.ceilingHeight;
-        for (const r of lvl.rooms) {
-          if (r.isBalcony || r.type === 'balcony' || r.type === 'terrace') continue;
-          if (r.openToSky) {
-            if (isTop && renderMode !== 'wireframe') {
-              // Skylight glass curb frame over courtyard void
-              addBox(offsetGroup, r.width + 0.6, 0.4, r.depth + 0.6, r.x + r.width / 2, roofY + 0.6, r.y + r.depth / 2, trimMat);
-              addBox(offsetGroup, r.width - 0.1, 0.12, r.depth - 0.1, r.x + r.width / 2, roofY + 0.85, r.y + r.depth / 2, glassMat);
-            }
-            continue;
-          }
-          const overhang = isTop ? 1.25 : 0.4;
-          const roofFill = wireMode ? new THREE.MeshBasicMaterial({ color: '#0e1726', transparent: true, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }) : isTop ? extWallMat : stonePlinthMat;
-          addBox(offsetGroup, r.width + overhang * 2, isTop ? 0.85 : 0.55, r.depth + overhang * 2, r.x + r.width / 2, roofY + (isTop ? 0.42 : 0.27), r.y + r.depth / 2, roofFill, true, true, wireMode, WIRE_SLAB_MAT);
+        const enclosedRooms = lvl.rooms.filter((r) => !r.isBalcony && r.type !== 'balcony' && r.type !== 'terrace' && !r.openToSky);
+        const voidRooms = lvl.rooms.filter((r) => r.openToSky);
+        const overhang = isTop ? 1.25 : 0.4;
+
+        // Disjoint rectilinear union prevents adjacent room slabs from overlapping (Z-fighting)
+        const slabRects = mergeSlabRects(enclosedRooms, voidRooms, overhang);
+        const capRects = mergeSlabRects(enclosedRooms, voidRooms, overhang + 0.08);
+        const mainSlabFill = wireRoofFillMat ?? (isTop ? extWallMat : stonePlinthMat);
+
+        if (isTop) {
           if (!wireMode) {
-            addBox(offsetGroup, r.width + overhang * 2 + 0.16, 0.16, r.depth + overhang * 2 + 0.16, r.x + r.width / 2, roofY + (isTop ? 0.9 : 0.56), r.y + r.depth / 2, isTop ? roofMat : trimMat);
-            if (isTop) {
-              addBox(offsetGroup, r.width + overhang * 1.9, 0.1, r.depth + overhang * 1.9, r.x + r.width / 2, roofY - 0.02, r.y + r.depth / 2, woodMat, false, true);
+            for (const sr of slabRects) {
+              addBox(offsetGroup, sr.w, ROOF_SOFFIT_THICK, sr.d, sr.x + sr.w / 2, roofY + ROOF_SOFFIT_THICK / 2, sr.z + sr.d / 2, woodMat, false, true);
+            }
+          }
+          const slabBaseY = wireMode ? roofY : roofY + ROOF_SOFFIT_THICK;
+          for (const sr of slabRects) {
+            addBox(offsetGroup, sr.w, ROOF_SLAB_THICK, sr.d, sr.x + sr.w / 2, slabBaseY + ROOF_SLAB_THICK / 2, sr.z + sr.d / 2, mainSlabFill, true, true, wireMode, WIRE_SLAB_MAT);
+          }
+          if (!wireMode) {
+            const capBaseY = roofY + ROOF_SOFFIT_THICK + ROOF_SLAB_THICK;
+            for (const cr of capRects) {
+              addBox(offsetGroup, cr.w, ROOF_CAP_THICK, cr.d, cr.x + cr.w / 2, capBaseY + ROOF_CAP_THICK / 2, cr.z + cr.d / 2, roofMat, true, true);
+            }
+          }
+        } else {
+          // Intermediate ceiling slab [roofY, roofY + 0.42] + trim band [roofY + 0.42, roofY + 0.55]
+          // leaves exact room for next floor's finish slab [roofY + 0.55, roofY + 0.90]
+          for (const sr of slabRects) {
+            addBox(offsetGroup, sr.w, CEILING_SLAB_THICK, sr.d, sr.x + sr.w / 2, roofY + CEILING_SLAB_THICK / 2, sr.z + sr.d / 2, mainSlabFill, true, true, wireMode, WIRE_SLAB_MAT);
+          }
+          if (!wireMode) {
+            const trimBaseY = roofY + CEILING_SLAB_THICK;
+            for (const cr of capRects) {
+              addBox(offsetGroup, cr.w, CEILING_TRIM_THICK, cr.d, cr.x + cr.w / 2, trimBaseY + CEILING_TRIM_THICK / 2, cr.z + cr.d / 2, trimMat, true, true);
             }
           }
         }
 
-        // Crisp rooftop perimeter parapet wall + tilted solar PV array
-        if (isTop && renderMode !== 'wireframe') {
+        if (isTop && !wireMode) {
+          for (const r of voidRooms) {
+            // Skylight glass curb frame over courtyard void
+            addBox(offsetGroup, r.width + 0.6, 0.4, r.depth + 0.6, r.x + r.width / 2, roofY + 0.6, r.y + r.depth / 2, trimMat);
+            addBox(offsetGroup, r.width - 0.1, 0.12, r.depth - 0.1, r.x + r.width / 2, roofY + 0.85, r.y + r.depth / 2, glassMat);
+          }
+
+          // Crisp rooftop perimeter parapet wall (non-overlapping corners) + tilted solar PV array
           const b = lg.bbox;
           const pH = 2.1;
-          addBox(offsetGroup, b.maxX - b.minX + 2.4, pH, 0.45, (b.minX + b.maxX) / 2, roofY + 0.9 + pH / 2, b.minY - 0.9, extWallMat);
-          addBox(offsetGroup, b.maxX - b.minX + 2.4, pH, 0.45, (b.minX + b.maxX) / 2, roofY + 0.9 + pH / 2, b.maxY + 0.9, extWallMat);
-          addBox(offsetGroup, 0.45, pH, b.maxY - b.minY + 2.2, b.minX - 0.9, roofY + 0.9 + pH / 2, (b.minY + b.maxY) / 2, extWallMat);
-          addBox(offsetGroup, 0.45, pH, b.maxY - b.minY + 2.2, b.maxX + 0.9, roofY + 0.9 + pH / 2, (b.minY + b.maxY) / 2, extWallMat);
+          const pT = 0.45;
+          const parapetBaseY = roofY + ROOF_TOTAL_TOP;
+          const northZ = b.minY - 0.9;
+          const southZ = b.maxY + 0.9;
+          const westX = b.minX - 0.9;
+          const eastX = b.maxX + 0.9;
+          const nsLen = eastX - westX + pT;
+          const ewLen = Math.max(0.1, southZ - northZ - pT);
+          addBox(offsetGroup, nsLen, pH, pT, (westX + eastX) / 2, parapetBaseY + pH / 2, northZ, extWallMat);
+          addBox(offsetGroup, nsLen, pH, pT, (westX + eastX) / 2, parapetBaseY + pH / 2, southZ, extWallMat);
+          addBox(offsetGroup, pT, pH, ewLen, westX, parapetBaseY + pH / 2, (northZ + southZ) / 2, extWallMat);
+          addBox(offsetGroup, pT, pH, ewLen, eastX, parapetBaseY + pH / 2, (northZ + southZ) / 2, extWallMat);
           // Slim anodized coping cap along parapet top
-          addBox(offsetGroup, b.maxX - b.minX + 2.6, 0.18, 0.65, (b.minX + b.maxX) / 2, roofY + 0.9 + pH + 0.09, b.minY - 0.9, trimMat);
-          addBox(offsetGroup, b.maxX - b.minX + 2.6, 0.18, 0.65, (b.minX + b.maxX) / 2, roofY + 0.9 + pH + 0.09, b.maxY + 0.9, trimMat);
+          addBox(offsetGroup, nsLen + 0.2, 0.18, 0.65, (westX + eastX) / 2, parapetBaseY + pH + 0.09, northZ, trimMat);
+          addBox(offsetGroup, nsLen + 0.2, 0.18, 0.65, (westX + eastX) / 2, parapetBaseY + pH + 0.09, southZ, trimMat);
 
           // Rooftop monocrystalline solar array
           if (b.maxX - b.minX > 16 && b.maxY - b.minY > 18) {
-            addSolarArray(offsetGroup, b.minX + 8.5, roofY + 0.95, b.minY + 7.5, 2, 3);
+            addSolarArray(offsetGroup, b.minX + 8.5, parapetBaseY, b.minY + 7.5, 2, 3);
           }
         }
       }
 
-      currentElevation += lvl.ceilingHeight + 0.9;
+      currentElevation += lvl.ceilingHeight + INTER_FLOOR_STEP;
     });
-  }, [model, geometry, renderMode, showRoof, isolateFloor, activeLevelIndex, showFurniture, sunHour]);
+
+    // Dispose any local materials allocated for this rebuild that were not attached to any mesh
+    // (e.g., waterMat on non-south roads or PBR materials in wireframe mode).
+    const attachedMats = new Set<THREE.Material>();
+    group.traverse((obj) => {
+      const m = (obj as THREE.Mesh | THREE.LineSegments).material;
+      if (Array.isArray(m)) m.forEach((item) => attachedMats.add(item));
+      else if (m instanceof THREE.Material) attachedMats.add(m);
+    });
+    const localMats: Array<THREE.Material | null> = [
+      extWallMat, intWallMat, roofMat, flrMat, woodMat, glassMat, deckMat,
+      trimMat, stonePlinthMat, lawnMat, leafDarkMat, leafLightMat, fabricMat,
+      whiteMat, curtainMat, waterMat, asphaltMat, contextMat, dashMat,
+      wireWallFillMat, wireRoofFillMat,
+    ];
+    for (const mat of localMats) {
+      if (mat && !attachedMats.has(mat)) mat.dispose();
+    }
+  }, [model, geometry, renderMode, showRoof, isolateFloor, activeLevelIndex, showFurniture]);
 
   const setCameraPreset = (preset: 'hero' | 'front' | 'side' | 'plan') => {
     const cam = cameraRef.current;

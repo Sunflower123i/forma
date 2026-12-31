@@ -7,6 +7,8 @@ import {
   DEFAULT_GENERATOR_CONFIG,
   generateOptimalPlan,
   type GeneratorConfig,
+  type LayoutCandidate,
+  type LayoutConflict,
   type LayoutScore,
 } from '../engine/generator';
 import { computeHouseGeometry } from '../engine/geometry';
@@ -57,6 +59,9 @@ interface HouseStore {
   rules: RuleIssue[];
   genConfig: GeneratorConfig;
   lastScore: LayoutScore;
+  candidates: LayoutCandidate[];
+  selectedCandidateId: string | null;
+  layoutConflicts: LayoutConflict[];
   autoGenerate: boolean;
   hasChosenFacing: boolean;
 
@@ -129,6 +134,7 @@ interface HouseStore {
   addFloor: () => void;
   updateGeneratorConfig: (patch: Partial<GeneratorConfig>, autoRun?: boolean) => void;
   generateLayout: (candidates?: number, nextSeed?: boolean) => void;
+  selectCandidate: (candidateId: string) => void;
   setFacingAndGenerate: (facing: Side) => void;
   toggleAutoGenerate: () => void;
 }
@@ -140,8 +146,8 @@ function deriveAll(model: HouseModel) {
   return { geometry, boq, rules };
 }
 
-const initialGenerated = generateOptimalPlan(DEFAULT_GENERATOR_CONFIG, 12);
-const initialModel = initialGenerated.model;
+const initialGenerated = generateOptimalPlan(DEFAULT_GENERATOR_CONFIG, 16);
+const initialModel = initialGenerated.model ?? cloneModel(COURTYARD_VILLA);
 const initialDerived = deriveAll(initialModel);
 
 const uid = (p: string) => `${p}-${Math.random().toString(36).slice(2, 8)}`;
@@ -154,6 +160,9 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
   ...initialDerived,
   genConfig: { ...DEFAULT_GENERATOR_CONFIG },
   lastScore: initialGenerated.score,
+  candidates: initialGenerated.candidates,
+  selectedCandidateId: initialGenerated.candidates[0]?.id ?? null,
+  layoutConflicts: initialGenerated.conflicts,
   autoGenerate: true,
   hasChosenFacing: true,
 
@@ -182,7 +191,7 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
       id: 'm-welcome',
       role: 'assistant',
       text: 'FORMA Architect ready. One parametric house graph drives your 2D CAD plan, live 3D model, BOQ estimate, building rules, and DXF export. Try modifying the villa below.',
-      changes: ['Loaded Aurum Courtyard Villa (40\'×60\', 2 floors)'],
+      changes: [`Loaded ${initialModel.name} (${initialModel.plot.width}'×${initialModel.plot.depth}', ${initialModel.levels.length} floor${initialModel.levels.length > 1 ? 's' : ''})`],
       timestamp: Date.now(),
     },
   ],
@@ -624,53 +633,139 @@ export const useHouseStore = create<HouseStore>((set, get) => ({
     const nextCfg: GeneratorConfig = { ...get().genConfig, ...patch };
     set({ genConfig: nextCfg });
     const shouldRun = autoRun ?? get().autoGenerate;
-    if (shouldRun) {
-      const res = generateOptimalPlan(nextCfg, 12);
-      const derived = deriveAll(res.model);
+    if (!shouldRun) return;
+
+    const res = generateOptimalPlan(nextCfg, 16);
+    if (!res.ok || !res.model) {
       set({
-        model: res.model,
-        lastScore: res.score,
-        ...derived,
-        activeLevelIndex: Math.min(get().activeLevelIndex, res.model.levels.length - 1),
-        selectedRoomId: null,
-        lastToast: `Auto-solved ${nextCfg.plotWidth}'×${nextCfg.plotDepth}' ${nextCfg.facing.toUpperCase()} (${res.score.overall}/100)`,
+        candidates: [],
+        selectedCandidateId: null,
+        layoutConflicts: res.conflicts,
+        lastToast: res.conflicts[0]?.title ?? 'No valid layout for current constraints',
       });
+      return;
     }
+
+    const derived = deriveAll(res.model);
+    const prev = cloneModel(get().model);
+    set((s) => ({
+      model: res.model!,
+      past: [...s.past.slice(-29), prev],
+      future: [],
+      lastScore: res.score,
+      candidates: res.candidates,
+      selectedCandidateId: res.candidates[0]?.id ?? null,
+      layoutConflicts: res.conflicts,
+      ...derived,
+      activeLevelIndex: Math.min(get().activeLevelIndex, res.model!.levels.length - 1),
+      selectedRoomId: null,
+      lastToast: `Auto-solved ${nextCfg.plotWidth}'×${nextCfg.plotDepth}' ${nextCfg.facing.toUpperCase()} (${res.candidates.length} alt · ${res.score.overall}/100)`,
+    }));
   },
 
   generateLayout: (candidates = 16, nextSeed = true) => {
     const curr = get().genConfig;
     const cfg: GeneratorConfig = nextSeed ? { ...curr, seed: curr.seed + 131 } : curr;
     const res = generateOptimalPlan(cfg, candidates);
+    if (!res.ok || !res.model) {
+      set({
+        genConfig: cfg,
+        candidates: [],
+        selectedCandidateId: null,
+        layoutConflicts: res.conflicts,
+        lastToast: res.conflicts[0]?.title ?? 'No valid layout for current constraints',
+      });
+      return;
+    }
+
     const derived = deriveAll(res.model);
     const prev = cloneModel(get().model);
     set((s) => ({
       genConfig: cfg,
-      model: res.model,
+      model: res.model!,
       lastScore: res.score,
+      candidates: res.candidates,
+      selectedCandidateId: res.candidates[0]?.id ?? null,
+      layoutConflicts: res.conflicts,
       past: [...s.past.slice(-29), prev],
       future: [],
       ...derived,
-      activeLevelIndex: Math.min(get().activeLevelIndex, res.model.levels.length - 1),
+      activeLevelIndex: Math.min(get().activeLevelIndex, res.model!.levels.length - 1),
       selectedRoomId: null,
-      lastToast: `Solved best of ${candidates} · Score ${res.score.overall}/100`,
+      lastToast: `Solved ${res.candidates.length} valid alt · Top score ${res.score.overall}/100`,
+    }));
+  },
+
+  selectCandidate: (candidateId) => {
+    const candidate = get().candidates.find((c) => c.id === candidateId);
+    if (!candidate) return;
+    const next = cloneModel(candidate.model);
+    const derived = deriveAll(next);
+    const prev = cloneModel(get().model);
+    const s = candidate.score;
+    set((state) => ({
+      model: next,
+      past: [...state.past.slice(-29), prev],
+      future: [],
+      selectedCandidateId: candidate.id,
+      lastScore: {
+        overall: s.overall,
+        aspectScore: s.aspectScore,
+        packingScore: s.packingScore,
+        solarScore: s.solarScore,
+        daylightScore: s.daylightScore,
+        candidatesEvaluated: state.lastScore.candidatesEvaluated,
+        algorithm: state.lastScore.algorithm,
+        spaceUtilization: s.spaceUtilization,
+        dimensionSuitability: s.dimensionSuitability,
+        circulationEfficiency: s.circulationEfficiency,
+        privacy: s.privacy,
+        adjacency: s.adjacency,
+        exteriorAccess: s.exteriorAccess,
+        potentialDaylight: s.potentialDaylight,
+        potentialVentilation: s.potentialVentilation,
+        explanation: s.explanation,
+        disclaimer: s.disclaimer,
+      },
+      ...derived,
+      activeLevelIndex: Math.min(state.activeLevelIndex, next.levels.length - 1),
+      selectedRoomId: null,
+      lastToast: `Loaded ${candidate.variantLabel} (${s.overall}/100)`,
     }));
   },
 
   setFacingAndGenerate: (facing) => {
     const cfg: GeneratorConfig = { ...get().genConfig, facing };
     const res = generateOptimalPlan(cfg, 16);
+    if (!res.ok || !res.model) {
+      set({
+        genConfig: cfg,
+        hasChosenFacing: true,
+        candidates: [],
+        selectedCandidateId: null,
+        layoutConflicts: res.conflicts,
+        lastToast: res.conflicts[0]?.title ?? 'No valid layout for selected facing',
+      });
+      return;
+    }
+
     const derived = deriveAll(res.model);
-    set({
+    const prev = cloneModel(get().model);
+    set((s) => ({
       genConfig: cfg,
       hasChosenFacing: true,
-      model: res.model,
+      model: res.model!,
+      past: [...s.past.slice(-29), prev],
+      future: [],
       lastScore: res.score,
+      candidates: res.candidates,
+      selectedCandidateId: res.candidates[0]?.id ?? null,
+      layoutConflicts: res.conflicts,
       ...derived,
       activeLevelIndex: 0,
       selectedRoomId: null,
-      lastToast: `Oriented house ${facing.toUpperCase()}-facing · Score ${res.score.overall}/100`,
-    });
+      lastToast: `Oriented ${facing.toUpperCase()}-facing · ${res.candidates.length} alt (${res.score.overall}/100)`,
+    }));
   },
 
   toggleAutoGenerate: () => set((s) => ({ autoGenerate: !s.autoGenerate })),
